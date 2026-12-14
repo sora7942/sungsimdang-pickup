@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_id INT REFERENCES business_days(id);
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_no INT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS name TEXT;
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;                             -- 화면 표시용 뒷자리
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone TEXT;                              -- 전체 전화번호 (1인 구분용, 화면에 안 보냄)
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pay_deadline TIMESTAMPTZ;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS approval_no TEXT;
@@ -61,7 +62,7 @@ ON CONFLICT (name) DO UPDATE SET image = EXCLUDED.image;
 
 
 def ticket_sql(where, order="t.id"):
-    """대기 정보 + 예약 내용 (승인번호·토큰은 포함하지 않음)"""
+    """대기 정보 + 예약 내용 (전체 전화번호·승인번호·토큰은 포함하지 않음)"""
     return f"""
 SELECT t.id, t.day_id, t.day_no, t.channel, t.status, t.name, t.phone4, t.paid,
        to_char(t.created_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS time,
@@ -258,20 +259,20 @@ def walkin_start():
                                    to_char(now() AT TIME ZONE 'Asia/Seoul', 'HH24:MI:SS') AS label""", one=True))
 
 
-def check_person_limit(cur, day_id, ticket_id, name, phone4, bread_id, qty):
-    """1인당 한도: 같은 이름+뒷자리로 오늘 이미 예약한 수량(취소·품절 제외)까지 합산해서 확인"""
+def check_person_limit(cur, day_id, ticket_id, phone, bread_id, qty):
+    """1인당 한도: 같은 전화번호로 오늘 이미 예약한 수량(취소·품절 제외)까지 합산해서 확인 (현장·모바일 공통)"""
     cur.execute("SELECT name, per_person_limit FROM breads WHERE id = %s", (bread_id,))
     row = cur.fetchone()
     if row is None or row[1] <= 0:
         return
     bread_name, limit = row
     cur.execute("""SELECT COALESCE(SUM(r.qty), 0) FROM reservations r JOIN tickets t ON t.id = r.ticket_id
-                   WHERE t.day_id = %s AND t.id <> %s AND t.name = %s AND t.phone4 = %s
+                   WHERE t.day_id = %s AND t.id <> %s AND t.phone = %s
                      AND t.status <> '취소' AND NOT r.canceled AND r.bread_id = %s""",
-                (day_id, ticket_id, name, phone4, bread_id))
+                (day_id, ticket_id, phone, bread_id))
     already = cur.fetchone()[0]
     if already + qty > limit:
-        raise ValueError(f"{bread_name}은(는) 1인당 {limit}개까지 구매할 수 있습니다 (오늘 이미 {already}개 예약)")
+        raise ValueError(f"{bread_name}은(는) 1인당 {limit}개까지 구매할 수 있습니다 (이 전화번호로 오늘 이미 {already}개 예약)")
 
 
 def take_stock(cur, channel, bread_id, qty, started_at):
@@ -318,7 +319,7 @@ def create_ticket():
     data = request.get_json() or {}
     channel = data.get("channel")
     name = (data.get("name") or "").strip()
-    phone4 = (data.get("phone4") or "").strip()
+    phone = re.sub(r"\D", "", data.get("phone") or "")   # 010-1234-5678 -> 01012345678 (숫자만)
     started_at = data.get("started_at") if channel == "현장" else None
     try:
         items = [(int(i["bread_id"]), int(i["qty"])) for i in data.get("items", []) if int(i.get("qty") or 0) > 0]
@@ -326,8 +327,9 @@ def create_ticket():
         return jsonify(error="예약 정보가 올바르지 않습니다"), 400
     if channel not in ("현장", "모바일") or not items:
         return jsonify(error="예약할 빵과 개수를 1개 이상 선택하세요"), 400
-    if not name or not re.fullmatch(r"\d{4}", phone4):
-        return jsonify(error="이름과 전화번호 뒷자리 4자리를 입력하세요"), 400
+    if not name or not re.fullmatch(r"01\d{8,9}", phone):
+        return jsonify(error="이름과 휴대폰 번호(예: 010-1234-5678)를 정확히 입력하세요"), 400
+    phone4 = phone[-4:]
     day = open_day()
     if day is None:
         return jsonify(error="지금은 영업 중이 아닙니다"), 409
@@ -344,16 +346,16 @@ def create_ticket():
                 cur.execute("SELECT COALESCE(MAX(day_no), 0) + 1 FROM tickets WHERE day_id = %s", (day["id"],))
                 day_no = cur.fetchone()[0]
                 # token: 예약한 휴대폰만 가지는 무작위 값 -> 이 값이 있어야 내 예약 확인·결제 가능
-                cur.execute("""INSERT INTO tickets (channel, day_id, day_no, name, phone4, pay_deadline, token)
-                               VALUES (%s, %s, %s, %s, %s,
+                cur.execute("""INSERT INTO tickets (channel, day_id, day_no, name, phone4, phone, pay_deadline, token)
+                               VALUES (%s, %s, %s, %s, %s, %s,
                                        CASE WHEN %s THEN now() + make_interval(mins => %s) END,
                                        md5(random()::text || clock_timestamp()::text))
                                RETURNING id, to_char(pay_deadline AT TIME ZONE 'Asia/Seoul', 'HH24:MI'), token""",
-                            (channel, day["id"], day_no, name, phone4, channel == "모바일", PAY_MINUTES))
+                            (channel, day["id"], day_no, name, phone4, phone, channel == "모바일", PAY_MINUTES))
                 ticket_id, deadline, token = cur.fetchone()
                 canceled = 0
                 for bread_id, qty in items:
-                    check_person_limit(cur, day["id"], ticket_id, name, phone4, bread_id, qty)
+                    check_person_limit(cur, day["id"], ticket_id, phone, bread_id, qty)
                     canceled += take_stock(cur, channel, bread_id, qty, started_at)
                     cur.execute("INSERT INTO reservations (ticket_id, bread_id, qty) VALUES (%s, %s, %s)",
                                 (ticket_id, bread_id, qty))

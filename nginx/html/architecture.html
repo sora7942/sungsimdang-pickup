@@ -39,8 +39,8 @@
   <p class="sub">손님(모바일)·직원(현장)·운영자(생산) 3개 화면 · AWS 서울 리전 · EC2 + RDS PostgreSQL + S3 · GitHub 버전 관리 · 화면 자동 갱신(폴링)</p>
 
   <div class="users">
-    <div class="box">📱 <b>손님</b> <span class="small">/</span><br><span class="small">빵 사진·예약 → 바로 결제 → 승인번호, <b>내 예약(이 휴대폰만)</b> 3초 자동 갱신·호출 알림, 호출 현황판(번호만)</span></div>
-    <div class="box">💻 <b>직원</b> <span class="small">/staff.html</span><br><span class="small">[접수 시작] 현장 우선 접수, 대기열 3초 자동 갱신, 승인번호 확인 후 수령 완료</span></div>
+    <div class="box">📱 <b>손님</b> <span class="small">/</span><br><span class="small">빵 사진·예약(이름+전화번호) → 바로 결제 → 승인번호, <b>내 예약(이 휴대폰만)</b> 3초 자동 갱신·호출 알림, 호출 현황판(번호만)</span></div>
+    <div class="box">💻 <b>직원</b> <span class="small">/staff.html</span><br><span class="small">[접수 시작] 현장 우선 접수(이름+전화번호), 대기열 3초 자동 갱신, 승인번호 확인 후 수령 완료</span></div>
     <div class="box">👨‍🍳 <b>운영자</b> <span class="small">/admin.html</span><br><span class="small">영업 전 재고 등록(생산·모바일 수량·1인당 최대), 영업 시작·종료, 날짜별 영업 종료 내역</span></div>
   </div>
   <div class="arrow"><span class="num">1</span>HTTP 요청 (EC2 퍼블릭 IP :8080, 화면이 3~5초마다 자동 요청) &nbsp;|&nbsp; <span class="num">6</span>빵 사진은 브라우저가 S3 주소로 직접 받음</div>
@@ -68,7 +68,7 @@
         <div class="box db">
           <div class="title">🗄️ Amazon RDS for PostgreSQL <span class="small">sungsimdang-db · db.t4g.micro · 퍼블릭 액세스 없음</span></div>
           <span class="small">breads(남은 수량·모바일 한도/사용·1인당 최대·사진 이름·판매 여부) · business_days(영업일·모바일 시작 시각) ·
-          tickets(날짜별 대기 번호·이름·뒷자리·경로·상태·결제·결제 마감·<b>승인번호·예약 토큰</b>) · reservations(예약 빵·개수·현장 우선 품절 여부)</span>
+          tickets(날짜별 대기 번호·이름·<b>전체 전화번호(DB에만, 화면엔 뒷자리)</b>·경로·상태·결제·결제 마감·<b>승인번호·예약 토큰</b>) · reservations(예약 빵·개수·현장 우선 품절 여부)</span>
         </div>
       </div>
       <div class="box s3">
@@ -110,13 +110,14 @@
     <tr><td>오픈 전 재고 등록</td><td>재고가 없으면 영업 시작 불가 → 오픈런 손님을 바로 처리</td></tr>
     <tr><td>오픈 후 20분 현장 우선</td><td>모바일 예약은 오픈 20분 뒤부터 (시연용 건너뛰기 버튼)</td></tr>
     <tr><td>모바일 수량</td><td>운영자가 빵마다 생산 수량 중 모바일 수량(상한)을 정함, 나머지는 현장 몫</td></tr>
-    <tr><td>1인당 구매 제한</td><td>운영자가 빵마다 1인당 최대 개수를 정함 → 같은 이름+뒷자리의 그날 예약을 합산해서 확인 (현장·모바일 공통)</td></tr>
+    <tr><td>1인당 구매 제한</td><td>운영자가 빵마다 1인당 최대 개수를 정함 → <b>같은 전화번호</b>의 그날 예약을 현장·모바일 합산해서 확인 (동명이인·같은 뒷자리도 구분)</td></tr>
     <tr><td>현장 접수 우선</td><td>직원이 [접수 시작]을 누른 시각 이후의 모바일 예약은, 재고가 부족하면 해당 품목만 품절 처리(부분 환불)</td></tr>
     <tr><td>노쇼 방지</td><td>예약 버튼을 누르는 순간 수량 확보 → 10분 안에 결제하지 않으면 자동 취소·수량 복구</td></tr>
-    <tr><td>내 예약 보호</td><td>예약 시 서버가 무작위 토큰을 발급해 그 휴대폰에만 저장 → 내 예약·결제·승인번호는 토큰이 있어야만 가능. 번호·뒷자리 조회 기능 없음 (남의 예약 열람 불가)</td></tr>
+    <tr><td>내 예약 보호</td><td>예약 시 서버가 무작위 토큰을 발급해 그 휴대폰에만 저장 → 내 예약·결제·승인번호는 토큰이 있어야만 가능. 번호·전화번호 조회 기능 없음 (남의 예약 열람 불가)</td></tr>
+    <tr><td>개인정보 최소 노출</td><td>전체 전화번호는 DB에만 저장, 화면·응답에는 뒷자리 4자리만</td></tr>
     <tr><td>현장 손님 확인</td><td>호출 현황판에 번호만 공개 (이름·품목 없음)</td></tr>
     <tr><td>자동 갱신</td><td>손님·직원 3초, 운영자 5초마다 서버에 상태를 다시 물어봄(폴링) → 새로고침 없이 호출 알림·대기열 반영</td></tr>
-    <tr><td>본인 확인</td><td>수령 시 직원이 손님 화면의 승인번호를 입력하고 서버가 DB 기록과 비교 (동명이인·같은 뒷자리도 구분)</td></tr>
+    <tr><td>본인 확인</td><td>수령 시 직원이 손님 화면의 승인번호를 입력하고 서버가 DB 기록과 비교</td></tr>
     <tr><td>날짜별 운영</td><td>대기 번호는 영업일마다 1번부터, 영업 종료 시 재고 정리, 날짜별 영업 종료 내역 보관</td></tr>
   </table>
 
@@ -125,7 +126,7 @@
     <tr><th style="width:20%">구성 요소</th><th style="width:40%">역할</th><th>선택 이유</th></tr>
     <tr><td>서울 리전</td><td>모든 자원이 있는 지역</td><td>사용자가 한국(대전) 손님 → 지연 시간이 짧음</td></tr>
     <tr><td>VPC · IGW · 라우팅 · 퍼블릭 서브넷</td><td>EC2가 인터넷과 통신하는 경로</td><td>외부 접속에는 경로 + 퍼블릭 IP + 허용 규칙이 모두 필요</td></tr>
-    <tr><td>보안 그룹</td><td>EC2: 8080·22만 / RDS: EC2에서 오는 5432만</td><td>필요한 포트만 열고 DB는 외부에서 접근 불가</td></tr>
+    <tr><td>보안 그룹</td><td>EC2: 8080·22만 / RDS: EC2에서 오는 5432만</td><td>필요한 포트만 열고 DB는 외부에서 접근 불가 (전화번호 보호)</td></tr>
     <tr><td>EC2 + Docker Compose</td><td>nginx(화면·전달) + Flask(API)</td><td>수업 실습 구조, 화면과 기능을 분리해 관리</td></tr>
     <tr><td>RDS PostgreSQL</td><td>모든 운영 데이터 저장</td><td>앱 서버와 분리된 관리형 DB 서버 → 재시작해도 유지, 서버를 늘려도 공유, 동시 요청도 DB가 한 건씩 처리</td></tr>
     <tr><td>S3</td><td>빵 사진 저장·제공</td><td>파일은 객체 저장소, 데이터는 DB로 역할 분리</td></tr>
@@ -135,8 +136,9 @@
 
   <h2>앞으로의 운영</h2>
   <p class="small">피크(주말·점심·관광객): ALB + Auto Scaling Group으로 EC2 수 자동 조절 (재고 판단은 DB에서 하므로 서버가 늘어도 일치) ·
-  손님이 아주 많아지면 폴링 대신 WebSocket/SSE로 서버가 바뀔 때만 알림 · 지점 확장: 지점 구분 값을 추가해 지점별 운영 ·
-  장애 대비: 다중 AZ, RDS 자동 백업 · 관측: CloudWatch 지표·로그·경보 · 실제 결제: PG사 연동 · 본인 확인 강화: 휴대폰 본인인증 ·
-  보안: 직원·운영자 로그인, HTTPS(ALB + 인증서)</p>
+  손님이 아주 많아지면 폴링 대신 WebSocket/SSE로 서버가 바뀔 때만 알림 · 화면이 꺼져도 알림: 웹 푸시·문자(SNS) ·
+  전화번호 본인 확인: 인증 문자(휴대폰 본인인증) · 지점 확장: 지점 구분 값을 추가해 지점별 운영 ·
+  장애 대비: 다중 AZ, RDS 자동 백업 · 관측: CloudWatch 지표·로그·경보 · 실제 결제: PG사 연동 ·
+  보안: 직원·운영자 로그인, HTTPS(ALB + 인증서), 전화번호 암호화 저장</p>
 </body>
 </html>
