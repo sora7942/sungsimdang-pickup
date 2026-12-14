@@ -8,24 +8,32 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <h1>성심당 대기·픽업</h1>
-  <p class="flow">① 대기 등록·예약 → ② 결제(매장에서 수령 시) → ③ 호출 → ④ 수령 완료</p>
+  <div class="header">
+    <h1>🥐 성심당 대기·픽업</h1>
+    <div class="flow">
+      <span>① 대기 등록·예약</span><span>② 결제 (매장 수령 시)</span><span>③ 호출</span><span>④ 수령 완료</span>
+    </div>
+  </div>
 
-  <section>
-    <h2>빵 남은 수량 <button onclick="loadBreads()">새로고침</button></h2>
-    <div id="breads"></div>
-    <button onclick="reserve()" style="margin-top:10px">대기 등록 + 예약하기</button>
-    <p id="result"></p>
-  </section>
+  <main>
+    <section>
+      <h2>오늘의 빵 남은 수량 <button class="sub" onclick="loadBreads()">새로고침</button></h2>
+      <div id="breads"></div>
+      <button class="big" onclick="reserve()">대기 등록 + 예약하기</button>
+      <div id="result"></div>
+    </section>
 
-  <section>
-    <h2>내 상태 조회</h2>
-    <input id="myNo" type="number" placeholder="대기 번호">
-    <button onclick="checkStatus()">조회</button>
-    <p id="status"></p>
-  </section>
+    <section>
+      <h2>내 상태 조회</h2>
+      <input id="myNo" type="number" placeholder="대기 번호">
+      <button onclick="checkStatus()">조회</button>
+      <div id="status"></div>
+    </section>
+  </main>
 
 <script>
+const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done' };
+
 async function api(path, options = {}) {
   const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
   const data = await res.json();
@@ -38,9 +46,9 @@ async function loadBreads() {
   const breads = await api('/breads');
   document.getElementById('breads').innerHTML = breads.map(b => `
     <div class="row">
-      <span>${b.name}</span>
+      <span class="bread-name">${b.name}</span>
       ${b.remaining > 0
-        ? `<span>남은 ${b.remaining}개 <input type="number" min="0" max="${b.remaining}" value="0" data-id="${b.id}"></span>`
+        ? `<span><span class="left">남은 ${b.remaining}개</span><input type="number" min="0" max="${b.remaining}" value="0" data-id="${b.id}"></span>`
         : `<span class="soldout">품절</span>`}
     </div>`).join('');
 }
@@ -52,8 +60,9 @@ async function reserve() {
     .filter(i => i.qty > 0);
   try {
     const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '모바일', items }) });
-    document.getElementById('result').innerHTML =
-      `대기 번호 <b>${r.ticket_no}번</b> 발급!<br>결제: 매장에서 빵을 받을 때 결제 (온라인 결제는 구현하지 않음)`;
+    document.getElementById('result').innerHTML = `
+      <div class="ticket">내 대기 번호<div class="no">${r.ticket_no}번</div>
+        <span class="hint">결제: 매장에서 빵을 받을 때 결제 (온라인 결제는 구현하지 않음)</span></div>`;
     document.getElementById('myNo').value = r.ticket_no;
     checkStatus();
   } catch (e) {
@@ -68,10 +77,11 @@ async function checkStatus() {
   if (!no) return;
   try {
     const t = await api('/tickets/' + no);
-    document.getElementById('status').innerHTML =
-      `${t.ticket_no}번 · 상태: <b>${t.status}</b> · 내 앞 대기: <b>${t.ahead}명</b><br>예약: ${t.items}`;
+    document.getElementById('status').innerHTML = `
+      <div class="status-box">${t.ticket_no}번 · <span class="badge ${BADGE[t.status]}">${t.status}</span><br>
+        내 앞 대기: <b>${t.ahead}명</b><br>예약: ${t.items}</div>`;
   } catch (e) {
-    document.getElementById('status').textContent = e.message;
+    document.getElementById('status').innerHTML = `<div class="status-box">${e.message}</div>`;
   }
 }
 
