@@ -1,0 +1,10 @@
+/* 역할: 손님·직원 화면 공통 스타일 (휴대폰 화면 기준) */
+body { font-family: sans-serif; max-width: 760px; margin: 0 auto; padding: 12px; }
+section { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 12px 0; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid #eee; padding: 6px; text-align: left; }
+input[type=number] { width: 70px; }
+button { padding: 6px 10px; }
+.row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #eee; }
+.soldout { color: #c00; font-weight: bold; }
+.flow { color: #555; font-size: 14px; }

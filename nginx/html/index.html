@@ -1,0 +1,81 @@
+<!-- 역할: 손님 모바일 화면 - 남은 수량 확인, 대기 등록+예약, 내 상태 조회 -->
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>성심당 대기·픽업</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>성심당 대기·픽업</h1>
+  <p class="flow">① 대기 등록·예약 → ② 결제(매장에서 수령 시) → ③ 호출 → ④ 수령 완료</p>
+
+  <section>
+    <h2>빵 남은 수량 <button onclick="loadBreads()">새로고침</button></h2>
+    <div id="breads"></div>
+    <button onclick="reserve()" style="margin-top:10px">대기 등록 + 예약하기</button>
+    <p id="result"></p>
+  </section>
+
+  <section>
+    <h2>내 상태 조회</h2>
+    <input id="myNo" type="number" placeholder="대기 번호">
+    <button onclick="checkStatus()">조회</button>
+    <p id="status"></p>
+  </section>
+
+<script>
+async function api(path, options = {}) {
+  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || '요청 실패');
+  return data;
+}
+
+// 기능 1: 남은 수량 표시, 0이면 품절 + 입력 막기
+async function loadBreads() {
+  const breads = await api('/breads');
+  document.getElementById('breads').innerHTML = breads.map(b => `
+    <div class="row">
+      <span>${b.name}</span>
+      ${b.remaining > 0
+        ? `<span>남은 ${b.remaining}개 <input type="number" min="0" max="${b.remaining}" value="0" data-id="${b.id}"></span>`
+        : `<span class="soldout">품절</span>`}
+    </div>`).join('');
+}
+
+// 기능 2: 모바일 경로로 대기 등록 + 예약
+async function reserve() {
+  const items = [...document.querySelectorAll('#breads input[data-id]')]
+    .map(i => ({ bread_id: Number(i.dataset.id), qty: Number(i.value) }))
+    .filter(i => i.qty > 0);
+  try {
+    const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '모바일', items }) });
+    document.getElementById('result').innerHTML =
+      `대기 번호 <b>${r.ticket_no}번</b> 발급!<br>결제: 매장에서 빵을 받을 때 결제 (온라인 결제는 구현하지 않음)`;
+    document.getElementById('myNo').value = r.ticket_no;
+    checkStatus();
+  } catch (e) {
+    alert(e.message);
+  }
+  loadBreads();
+}
+
+// 기능 4: 대기 번호로 상태와 앞 대기 인원 조회
+async function checkStatus() {
+  const no = document.getElementById('myNo').value;
+  if (!no) return;
+  try {
+    const t = await api('/tickets/' + no);
+    document.getElementById('status').innerHTML =
+      `${t.ticket_no}번 · 상태: <b>${t.status}</b> · 내 앞 대기: <b>${t.ahead}명</b><br>예약: ${t.items}`;
+  } catch (e) {
+    document.getElementById('status').textContent = e.message;
+  }
+}
+
+loadBreads();
+</script>
+</body>
+</html>
