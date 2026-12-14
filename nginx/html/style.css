@@ -37,3 +37,15 @@ button.big { width: 100%; padding: 14px; font-size: 16px; margin-top: 12px; }
 .badge.walkin { background: #8d6e63; }
 .status-box { margin-top: 12px; padding: 12px; border-radius: 10px; background: #faf3ea; line-height: 1.8; }
 .hint { color: #8a7462; font-size: 13px; }
+/* 추가: 취소 배지, 빵 사진 카드, 입력칸, 영업 전·종료 화면, 화면 이동 링크 */
+.badge.cancel { background: #555; }
+.badge.paid { background: var(--green); }
+.badge.unpaid { background: var(--red); }
+.bread-card { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px dashed var(--line); }
+.bread-card img { width: 76px; height: 76px; object-fit: cover; border-radius: 12px; background: #f3e6d6; }
+.bread-card .info { flex: 1; }
+input[type=text], input[type=tel], input[type=date] { padding: 8px; border: 1px solid #d9c3a9; border-radius: 8px; font-size: 15px; }
+.closed { text-align: center; padding: 40px 16px; }
+.closed .big-icon { font-size: 56px; }
+.nav a { color: #fff; margin: 0 6px; font-size: 13px; }
+.form-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }

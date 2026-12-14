@@ -1,0 +1,126 @@
+<!-- 역할: 운영자 화면 - 영업 시작/종료, 이번 회차 빵 등록(등록한 빵만 판매), 날짜별 영업 종료 내역 -->
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>성심당 운영자</title>
+  <link rel="stylesheet" href="style.css">
+  <style>#dayList button { margin: 4px 4px 0 0; }</style>
+</head>
+<body>
+  <div class="header">
+    <h1>👨‍🍳 성심당 운영자 화면</h1>
+    <div class="flow nav"><a href="/">손님</a><a href="/staff.html">직원</a><a href="/architecture.html">구성도</a>
+      <button class="sub" onclick="loadAll()">새로고침</button></div>
+  </div>
+
+  <main class="wide">
+    <section>
+      <h2>영업 관리</h2>
+      <p id="dayStatus"></p>
+      <input type="date" id="bizDate">
+      <button onclick="startDay()">영업 시작</button>
+      <button class="sub" onclick="closeDay()">영업 종료</button>
+    </section>
+
+    <section>
+      <h2>이번 회차 빵 등록</h2>
+      <p class="hint">등록한 빵만 손님·직원 화면에 나타나요. 손님 화면에는 빵 사진(S3)이 함께 표시돼요.</p>
+      <table>
+        <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>이번 회차 생산 수량</th></tr></thead>
+        <tbody id="breads"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>영업 종료 내역</h2>
+      <div id="dayList"></div>
+      <div id="report"></div>
+    </section>
+  </main>
+
+<script>
+const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
+const CHANNEL = { '모바일': 'mobile', '현장': 'walkin' };
+
+async function api(path, options = {}) {
+  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || '요청 실패');
+  return data;
+}
+
+function loadAll() { loadDays(); loadBreads(); }
+
+async function loadDays() {
+  const days = await api('/days');
+  const open = days.find(d => d.status === '영업중');
+  document.getElementById('dayStatus').innerHTML = open
+    ? `현재 영업일 <b>${open.biz_date}</b> <span class="badge call">영업중</span> (${open.opened} 시작)`
+    : `<span class="badge wait">영업 전</span> 날짜를 선택하고 영업을 시작하세요`;
+  const closed = days.filter(d => d.status === '종료');
+  document.getElementById('dayList').innerHTML = closed.length === 0
+    ? '<p class="hint">아직 종료된 영업일이 없습니다</p>'
+    : closed.map(d => `<button class="sub" onclick="loadReport(${d.id}, '${d.biz_date}')">${d.biz_date} (${d.opened}~${d.closed})</button>`).join('');
+}
+
+async function startDay() {
+  const date = document.getElementById('bizDate').value;
+  try {
+    await api('/days', { method: 'POST', body: JSON.stringify({ date }) });
+    loadAll();
+  } catch (e) { alert(e.message); }
+}
+
+async function closeDay() {
+  if (!confirm('영업을 종료할까요? 종료 후에는 새 손님을 받을 수 없습니다.')) return;
+  try {
+    await api('/days/close', { method: 'POST' });
+    loadAll();
+  } catch (e) { alert(e.message); }
+}
+
+// 기능 1: 전체 빵 목록에서 이번 회차 생산 수량 등록
+async function loadBreads() {
+  const breads = await api('/breads?all=1');
+  document.getElementById('breads').innerHTML = breads.map(b => `
+    <tr>
+      <td class="bread-name">${b.name}</td>
+      <td>${b.on_sale ? '<span class="badge paid">판매중</span>' : '<span class="badge wait">미등록</span>'}</td>
+      <td>${b.on_sale ? (b.remaining > 0 ? b.remaining + '개' : '<span class="soldout">품절</span>') : '-'}</td>
+      <td><input type="number" min="1" id="stock-${b.id}"> <button onclick="addStock(${b.id})">등록</button></td>
+    </tr>`).join('');
+}
+
+async function addStock(id) {
+  const qty = Number(document.getElementById('stock-' + id).value);
+  try {
+    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty }) });
+    loadBreads();
+  } catch (e) { alert(e.message); }
+}
+
+// 기능 5: 선택한 영업일의 빵별 예약 수량(취소 제외) + 대기 번호별 최종 상태
+async function loadReport(dayId, date) {
+  const r = await api(`/days/${dayId}/report`);
+  document.getElementById('report').innerHTML = `
+    <h3>${date} 빵별 예약 수량</h3>
+    <table><tr><th>빵</th><th>예약 수량</th></tr>
+      ${r.breads.map(b => `<tr><td class="bread-name">${b.name}</td><td>${b.reserved}개</td></tr>`).join('')}
+    </table>
+    <h3>${date} 대기 번호별 최종 상태</h3>
+    <table><tr><th>번호</th><th>이름(뒷자리)</th><th>경로</th><th>예약</th><th>결제</th><th>최종 상태</th></tr>
+      ${r.tickets.map(t => `<tr><td><b>${t.id}</b></td><td>${t.name || '-'} (${t.phone4 || '-'})</td>
+        <td><span class="badge ${CHANNEL[t.channel]}">${t.channel}</span></td><td>${t.items}</td>
+        <td>${t.paid ? '결제 완료' : '미결제'}</td>
+        <td><span class="badge ${BADGE[t.status]}">${t.status}</span></td></tr>`).join('')}
+    </table>`;
+}
+
+const now = new Date();
+document.getElementById('bizDate').value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+loadAll();
+</script>
+</body>
+</html>
