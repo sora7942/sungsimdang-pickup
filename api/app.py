@@ -10,45 +10,46 @@ app = Flask(__name__)
 DATABASE_URL = os.environ["DATABASE_URL"]
 PAY_MINUTES = 10           # 모바일 예약 후 결제 제한 시간(분). 넘기면 노쇼로 보고 자동 취소
 MOBILE_WAIT_MINUTES = 20   # 오픈 후 이 시간 동안은 현장 손님만 받음
-MOBILE_RATIO = 0.4         # 회차 생산량 중 모바일에 열어 주는 비율 (나머지는 현장 몫)
+OPEN, CLOSED = "영업중", "종료"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS breads (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  remaining INT NOT NULL DEFAULT 0 CHECK (remaining >= 0)
+  remaining INT NOT NULL DEFAULT 0 CHECK (remaining >= 0)                         -- 남은 수량(전체)
 );
-ALTER TABLE breads ADD COLUMN IF NOT EXISTS image TEXT;                              -- S3 사진 파일 이름
-ALTER TABLE breads ADD COLUMN IF NOT EXISTS on_sale BOOLEAN NOT NULL DEFAULT false;  -- 운영자가 등록한 빵인지
-ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_limit INT NOT NULL DEFAULT 0;  -- 모바일 예약 한도
-ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_used INT NOT NULL DEFAULT 0;   -- 모바일로 예약된 개수
+ALTER TABLE breads ADD COLUMN IF NOT EXISTS image TEXT;                               -- S3 사진 파일 이름
+ALTER TABLE breads ADD COLUMN IF NOT EXISTS on_sale BOOLEAN NOT NULL DEFAULT false;   -- 운영자가 등록한 빵인지
+ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_limit INT NOT NULL DEFAULT 0;      -- 운영자가 정한 모바일 판매 수량
+ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_used INT NOT NULL DEFAULT 0;       -- 모바일로 예약된 수량
 CREATE TABLE IF NOT EXISTS business_days (
   id SERIAL PRIMARY KEY,
   biz_date DATE NOT NULL UNIQUE,
-  status TEXT NOT NULL DEFAULT '영업중',          -- 영업중 / 종료
+  status TEXT NOT NULL DEFAULT '영업중',
   opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   closed_at TIMESTAMPTZ
 );
-ALTER TABLE business_days ADD COLUMN IF NOT EXISTS mobile_open_at TIMESTAMPTZ;      -- 모바일 예약 시작 시각
+ALTER TABLE business_days ADD COLUMN IF NOT EXISTS mobile_open_at TIMESTAMPTZ;       -- 모바일 예약 시작 시각
 CREATE TABLE IF NOT EXISTS tickets (
   id SERIAL PRIMARY KEY,                         -- 내부 번호
   channel TEXT NOT NULL,                         -- 현장 / 모바일
-  status TEXT NOT NULL DEFAULT '대기',            -- 대기 -> 호출 -> 수령완료 (노쇼는 취소)
+  status TEXT NOT NULL DEFAULT '대기',            -- 대기 -> 호출 -> 수령완료 (노쇼·전체 품절은 취소)
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_id INT REFERENCES business_days(id);
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_no INT;                              -- 그날의 대기 번호 (1번부터)
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_no INT;                               -- 그날의 대기 번호 (1번부터)
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS name TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pay_deadline TIMESTAMPTZ;
-CREATE UNIQUE INDEX IF NOT EXISTS tickets_day_no ON tickets (day_id, day_no);         -- 같은 날 같은 번호 금지
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_day_no ON tickets (day_id, day_no);
 CREATE TABLE IF NOT EXISTS reservations (
   id SERIAL PRIMARY KEY,
   ticket_id INT NOT NULL REFERENCES tickets(id),
   bread_id INT NOT NULL REFERENCES breads(id),
   qty INT NOT NULL CHECK (qty > 0)
 );
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS canceled BOOLEAN NOT NULL DEFAULT false;  -- 현장 우선으로 품절 처리된 품목
 INSERT INTO breads (name, image) VALUES
   ('튀김소보로', 'soboro.jpg'), ('판타롱부추빵', 'buchu.jpg'),
   ('명란바게트', 'myeongran.jpg'), ('보문산메아리', 'bomunsan.jpg')
@@ -57,12 +58,13 @@ ON CONFLICT (name) DO UPDATE SET image = EXCLUDED.image;
 
 
 def ticket_sql(where, order="t.id"):
-    """대기 정보 + 예약 내용을 함께 가져오는 SQL"""
+    """대기 정보 + 예약 내용(품절 처리된 품목 표시 포함)"""
     return f"""
 SELECT t.id, t.day_id, t.day_no, t.channel, t.status, t.name, t.phone4, t.paid,
        to_char(t.created_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS time,
        to_char(t.pay_deadline AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS deadline,
-       COALESCE(string_agg(b.name || ' ' || r.qty || '개', ', ' ORDER BY b.id), '') AS items
+       COALESCE(string_agg(b.name || ' ' || r.qty || '개'
+                || CASE WHEN r.canceled THEN ' (현장 우선 품절)' ELSE '' END, ', ' ORDER BY b.id), '') AS items
 FROM tickets t
 LEFT JOIN reservations r ON r.ticket_id = t.id
 LEFT JOIN breads b ON b.id = r.bread_id
@@ -74,7 +76,7 @@ ORDER BY {order}
 
 QUEUE_SQL = ticket_sql("t.day_id = %s")
 
-# 노쇼 처리: 결제 마감이 지났는데 결제도 호출도 안 된 예약을 취소하고 빵 수량을 되돌림 (한 문장)
+# 노쇼 처리: 결제 마감이 지났는데 결제도 호출도 안 된 예약을 취소하고, 품절 처리 안 된 품목의 재고를 되돌림
 EXPIRE_SQL = """
 WITH expired AS (
   UPDATE tickets SET status = '취소'
@@ -83,9 +85,11 @@ WITH expired AS (
 ), restore AS (
   SELECT r.bread_id, SUM(r.qty) AS qty
   FROM reservations r JOIN expired e ON e.id = r.ticket_id
+  WHERE NOT r.canceled
   GROUP BY r.bread_id
 )
-UPDATE breads b SET remaining = b.remaining + restore.qty, mobile_used = b.mobile_used - restore.qty
+UPDATE breads b SET remaining = b.remaining + restore.qty,
+                    mobile_used = GREATEST(b.mobile_used - restore.qty, 0)
 FROM restore WHERE b.id = restore.bread_id
 """
 
@@ -113,7 +117,7 @@ def open_day():
     return query("""SELECT id, to_char(biz_date, 'YYYY-MM-DD') AS biz_date,
                            COALESCE(now() >= mobile_open_at, true) AS mobile_ready,
                            to_char(mobile_open_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS mobile_open
-                    FROM business_days WHERE status = '영업중'""", one=True)
+                    FROM business_days WHERE status = %s""", (OPEN,), one=True)
 
 
 def expire_unpaid():
@@ -132,12 +136,12 @@ def health():
 def current_day():
     day = open_day()
     if day:
-        return jsonify(state="영업중", biz_date=day["biz_date"],
+        return jsonify(state=OPEN, biz_date=day["biz_date"],
                        mobile_ready=day["mobile_ready"], mobile_open=day["mobile_open"])
     closed = query("""SELECT to_char(biz_date, 'YYYY-MM-DD') AS biz_date FROM business_days
-                      WHERE status = '종료' AND biz_date = (now() AT TIME ZONE 'Asia/Seoul')::date""", one=True)
+                      WHERE status = %s AND biz_date = (now() AT TIME ZONE 'Asia/Seoul')::date""", (CLOSED,), one=True)
     if closed:
-        return jsonify(state="종료", biz_date=closed["biz_date"])
+        return jsonify(state=CLOSED, biz_date=closed["biz_date"])
     return jsonify(state="영업전")
 
 
@@ -151,7 +155,7 @@ def list_days():
         FROM business_days ORDER BY biz_date DESC"""))
 
 
-# 영업 시작: 미리 등록한 재고로 바로 시작, 모바일 예약은 20분 뒤부터
+# 영업 시작: 재고가 등록돼 있어야 시작 가능 (오픈런 대비), 모바일은 20분 뒤부터
 @app.post("/api/days")
 def start_day():
     biz_date = (request.get_json() or {}).get("date")
@@ -169,31 +173,41 @@ def start_day():
     return jsonify(day), 201
 
 
-# 영업 종료: 그날을 종료로 바꾸고, 남은 재고를 정리(다음 영업 전에 새로 등록)
-@app.post("/api/days/close")
-def close_day():
-    day = query("UPDATE breads SET remaining = 0, on_sale = false, mobile_limit = 0, mobile_used = 0")
-    if day is None:
-        return jsonify(error="영업 중인 날이 없습니다"), 409
-    query("UPDATE breads SET remaining = 0, on_sale = false")
-    return jsonify(day)
+# 영업 종료: 영업일 번호로 지정해서 종료 + 남은 재고 정리를 한 번에 처리
+@app.post("/api/days/<int:day_id>/close")
+def close_day(day_id):
+    conn = connect()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("""UPDATE business_days SET status = %s, closed_at = now()
+                               WHERE id = %s AND status <> %s RETURNING id""", (CLOSED, day_id, CLOSED))
+                if cur.fetchone() is None:
+                    raise ValueError("이미 종료된 영업일입니다")
+                cur.execute("UPDATE breads SET remaining = 0, on_sale = false, mobile_limit = 0, mobile_used = 0")
+        return jsonify(id=day_id)
+    except ValueError as e:
+        return jsonify(error=str(e)), 409
+    finally:
+        conn.close()
 
 
 # 시연용: 모바일 예약 대기 20분 건너뛰기
 @app.post("/api/days/skip")
 def skip_mobile_wait():
-    day = query("UPDATE business_days SET mobile_open_at = now() WHERE status = '영업중' RETURNING id", one=True)
+    day = query("UPDATE business_days SET mobile_open_at = now() WHERE status = %s RETURNING id", (OPEN,), one=True)
     if day is None:
         return jsonify(error="영업 중인 날이 없습니다"), 409
     return jsonify(day)
 
 
+# 기능 5: 특정 영업일의 빵별 예약 수량(취소·품절 처리 제외) + 대기 번호별 최종 상태
 @app.get("/api/days/<int:day_id>/report")
 def day_report(day_id):
     breads = query("""
         SELECT b.name,
                COALESCE((SELECT SUM(r.qty) FROM reservations r JOIN tickets t ON t.id = r.ticket_id
-                         WHERE r.bread_id = b.id AND t.day_id = %s AND t.status <> '취소'), 0) AS reserved
+                         WHERE r.bread_id = b.id AND t.day_id = %s AND t.status <> '취소' AND NOT r.canceled), 0) AS reserved
         FROM breads b ORDER BY b.id""", (day_id,))
     return jsonify(breads=breads, tickets=query(QUEUE_SQL, (day_id,)))
 
@@ -203,25 +217,77 @@ def day_report(day_id):
 @app.get("/api/breads")
 def list_breads():
     expire_unpaid()
-    if request.args.get("all"):
-        return jsonify(query("SELECT id, name, image, remaining, on_sale FROM breads ORDER BY id"))
+    if request.args.get("all"):   # 운영자: 전체 빵 + 모바일 수량
+        return jsonify(query("""SELECT id, name, image, remaining, on_sale, mobile_limit, mobile_used
+                                FROM breads ORDER BY id"""))
     return jsonify(query("""SELECT id, name, image, remaining,
                                    GREATEST(LEAST(remaining, mobile_limit - mobile_used), 0) AS mobile_left
                             FROM breads WHERE on_sale ORDER BY id"""))
 
 
-# 운영자 재고 등록: 영업 전에도 가능 (오픈런 대비)
+# 운영자 재고 등록: 생산 수량 + 그중 모바일 판매 수량 (영업 전에도 가능)
 @app.post("/api/breads/<int:bread_id>/stock")
 def add_stock(bread_id):
-    qty = int((request.get_json() or {}).get("qty") or 0)
+    data = request.get_json() or {}
+    qty = int(data.get("qty") or 0)
+    mobile = int(data.get("mobile") or 0)
     if qty <= 0:
         return jsonify(error="생산 수량은 1 이상이어야 합니다"), 400
+    if mobile < 0 or mobile > qty:
+        return jsonify(error="모바일 수량은 0 이상, 생산 수량 이하로 입력하세요"), 400
     bread = query("""UPDATE breads SET remaining = remaining + %s, mobile_limit = mobile_limit + %s, on_sale = true
-                     WHERE id = %s RETURNING id, name, remaining""",
-                  (qty, int(qty * MOBILE_RATIO), bread_id), one=True)
+                     WHERE id = %s RETURNING id, name, remaining, mobile_limit""", (qty, mobile, bread_id), one=True)
     if bread is None:
         return jsonify(error="없는 빵입니다"), 404
     return jsonify(bread)
+
+
+# ---------- 현장 접수 ----------
+
+# 직원이 [접수 시작]을 누른 시각 = 현장 우선 기준점
+@app.post("/api/walkin/start")
+def walkin_start():
+    if open_day() is None:
+        return jsonify(error="지금은 영업 중이 아닙니다"), 409
+    return jsonify(query("""SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_at,
+                                   to_char(now() AT TIME ZONE 'Asia/Seoul', 'HH24:MI:SS') AS label""", one=True))
+
+
+def take_stock(cur, channel, bread_id, qty, started_at):
+    """재고 차감. 빵 행을 잠가서 동시 요청을 한 건씩 처리한다. 품절 처리한 모바일 품목 수를 돌려준다.
+    모바일: 남은 수량 + 운영자가 정한 모바일 수량 안에서만
+    현장: 부족하면 [접수 시작] 이후 들어온 모바일 예약(최근 것부터)을 해당 품목만 품절 처리하고 재고를 가져옴"""
+    cur.execute("SELECT remaining, on_sale, mobile_limit, mobile_used FROM breads WHERE id = %s FOR UPDATE", (bread_id,))
+    row = cur.fetchone()
+    if row is None or not row[1]:
+        raise ValueError("판매 중인 빵이 아닙니다")
+    remaining, _, mobile_limit, mobile_used = row
+
+    if channel == "모바일":
+        if remaining < qty or mobile_used + qty > mobile_limit:
+            raise ValueError("모바일 예약 수량이 마감되었거나 품절입니다 (현장 구매 가능)")
+        cur.execute("UPDATE breads SET remaining = remaining - %s, mobile_used = mobile_used + %s WHERE id = %s",
+                    (qty, qty, bread_id))
+        return 0
+
+    canceled = 0
+    if remaining < qty:
+        cur.execute("""SELECT r.id, r.qty FROM reservations r JOIN tickets t ON t.id = r.ticket_id
+                       WHERE r.bread_id = %s AND NOT r.canceled AND t.channel = '모바일'
+                         AND t.status IN ('대기', '호출') AND t.created_at > COALESCE(%s::timestamptz, now())
+                       ORDER BY t.created_at DESC""", (bread_id, started_at))
+        for res_id, res_qty in cur.fetchall():
+            if remaining >= qty:
+                break
+            cur.execute("UPDATE reservations SET canceled = true WHERE id = %s", (res_id,))
+            cur.execute("""UPDATE breads SET remaining = remaining + %s, mobile_used = GREATEST(mobile_used - %s, 0)
+                           WHERE id = %s""", (res_qty, res_qty, bread_id))
+            remaining += res_qty
+            canceled += 1
+        if remaining < qty:
+            raise ValueError("품절이거나 남은 수량보다 많이 접수했습니다")
+    cur.execute("UPDATE breads SET remaining = remaining - %s WHERE id = %s", (qty, bread_id))
+    return canceled
 
 
 # ---------- 대기·예약 ----------
@@ -232,7 +298,11 @@ def create_ticket():
     channel = data.get("channel")
     name = (data.get("name") or "").strip()
     phone4 = (data.get("phone4") or "").strip()
-    items = [(int(i["bread_id"]), int(i["qty"])) for i in data.get("items", []) if int(i.get("qty", 0)) > 0]
+    started_at = data.get("started_at") if channel == "현장" else None
+    try:
+        items = [(int(i["bread_id"]), int(i["qty"])) for i in data.get("items", []) if int(i.get("qty") or 0) > 0]
+    except (KeyError, ValueError, TypeError):
+        return jsonify(error="예약 정보가 올바르지 않습니다"), 400
     if channel not in ("현장", "모바일") or not items:
         return jsonify(error="예약할 빵과 개수를 1개 이상 선택하세요"), 400
     if not name or not re.fullmatch(r"\d{4}", phone4):
@@ -258,21 +328,18 @@ def create_ticket():
                                RETURNING id""",
                             (channel, day["id"], day_no, name, phone4, channel == "모바일", PAY_MINUTES))
                 ticket_id = cur.fetchone()[0]
+                canceled = 0
                 for bread_id, qty in items:
-                    if channel == "모바일":
-                        # 모바일은 전체 재고와 모바일 한도를 둘 다 확인 -> 현장 몫은 남겨 둠
-                        cur.execute("""UPDATE breads SET remaining = remaining - %s, mobile_used = mobile_used + %s
-                                       WHERE id = %s AND on_sale AND remaining >= %s AND mobile_used + %s <= mobile_limit""",
-                                    (qty, qty, bread_id, qty, qty))
-                    else:
-                        cur.execute("""UPDATE breads SET remaining = remaining - %s
-                                       WHERE id = %s AND on_sale AND remaining >= %s""", (qty, bread_id, qty))
-                    if cur.rowcount == 0:
-                        raise ValueError("품절이거나 남은 수량보다 많이 예약했습니다" if channel == "현장"
-                                         else "모바일 예약 한도가 마감되었거나 품절입니다 (현장 구매 가능)")
+                    canceled += take_stock(cur, channel, bread_id, qty, started_at)
                     cur.execute("INSERT INTO reservations (ticket_id, bread_id, qty) VALUES (%s, %s, %s)",
                                 (ticket_id, bread_id, qty))
-        return jsonify(ticket_no=day_no), 201
+                if canceled:
+                    # 모든 품목이 품절 처리된 모바일 예약은 취소
+                    cur.execute("""UPDATE tickets t SET status = '취소'
+                                   WHERE t.day_id = %s AND t.channel = '모바일' AND t.status IN ('대기', '호출')
+                                     AND NOT EXISTS (SELECT 1 FROM reservations r
+                                                     WHERE r.ticket_id = t.id AND NOT r.canceled)""", (day["id"],))
+        return jsonify(ticket_no=day_no, canceled=canceled), 201
     except ValueError as e:
         return jsonify(error=str(e)), 409
     finally:
@@ -298,7 +365,6 @@ def ticket_info(t):
     return jsonify(dict(t, ahead=ahead))
 
 
-# 오늘 대기 번호로 조회
 @app.get("/api/tickets/<int:no>")
 def get_ticket(no):
     expire_unpaid()
@@ -309,7 +375,6 @@ def get_ticket(no):
     return ticket_info(t)
 
 
-# 오늘 전화번호 뒷자리로 조회 (가장 최근)
 @app.get("/api/tickets/lookup")
 def lookup_ticket():
     expire_unpaid()

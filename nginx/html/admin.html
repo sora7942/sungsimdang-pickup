@@ -1,4 +1,4 @@
-<!-- 역할: 운영자 화면 - 영업 시작/종료, 이번 회차 빵 등록(등록한 빵만 판매), 날짜별 영업 종료 내역 -->
+<!-- 역할: 운영자 화면 - 영업 전 재고 등록(생산 수량 + 모바일 수량), 영업 시작/종료, 날짜별 영업 종료 내역 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -25,10 +25,10 @@
     </section>
 
     <section>
-      <h2><p class="hint">영업 시작 전에 미리 재고를 등록하세요 (오픈런 대비). 등록한 빵만 손님·직원 화면에 나타나요.</p></h2>
-      <p class="hint">등록한 빵만 손님·직원 화면에 나타나요. 손님 화면에는 빵 사진(S3)이 함께 표시돼요.</p>
+      <h2>이번 회차 빵 등록</h2>
+      <p class="hint">영업 시작 전에 재고를 먼저 등록하세요 (오픈런 대비). 모바일 수량은 생산 수량 중 모바일에 열어 줄 개수예요. 나머지는 현장 몫이에요.</p>
       <table>
-        <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>이번 회차 생산 수량</th></tr></thead>
+        <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>모바일 (예약/한도)</th><th>생산 수량</th><th>그중 모바일</th><th></th></tr></thead>
         <tbody id="breads"></tbody>
       </table>
     </section>
@@ -43,6 +43,7 @@
 <script>
 const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
 const CHANNEL = { '모바일': 'mobile', '현장': 'walkin' };
+let openDayId = null;   // 지금 영업 중인 영업일 번호
 
 async function api(path, options = {}) {
   const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
@@ -56,9 +57,10 @@ function loadAll() { loadDays(); loadBreads(); }
 async function loadDays() {
   const days = await api('/days');
   const open = days.find(d => d.status === '영업중');
+  openDayId = open ? open.id : null;
   document.getElementById('dayStatus').innerHTML = open
-    ? `현재 영업일 <b>${open.biz_date}</b> <span class="badge call">영업중</span> (${open.opened} 시작)`
-    : `<span class="badge wait">영업 전</span> 날짜를 선택하고 영업을 시작하세요`;
+    ? `현재 영업일 <b>${open.biz_date}</b> <span class="badge call">영업중</span> (${open.opened} 시작 · 모바일 ${open.mobile_open || '-'}부터)`
+    : `<span class="badge wait">영업 전</span> 재고를 등록한 뒤 날짜를 선택하고 영업을 시작하세요`;
   const closed = days.filter(d => d.status === '종료');
   document.getElementById('dayList').innerHTML = closed.length === 0
     ? '<p class="hint">아직 종료된 영업일이 없습니다</p>'
@@ -69,19 +71,19 @@ async function startDay() {
   const date = document.getElementById('bizDate').value;
   try {
     await api('/days', { method: 'POST', body: JSON.stringify({ date }) });
-    loadAll();
   } catch (e) { alert(e.message); }
+  loadAll();
 }
 
 async function closeDay() {
-  if (!confirm('영업을 종료할까요? 종료 후에는 새 손님을 받을 수 없습니다.')) return;
+  if (openDayId === null) { alert('영업 중인 날이 없습니다'); loadAll(); return; }
+  if (!confirm('영업을 종료할까요? 남은 재고는 정리되고, 새 손님을 받을 수 없습니다.')) return;
   try {
-    await api('/days/close', { method: 'POST' });
-    loadAll();
+    await api(`/days/${openDayId}/close`, { method: 'POST' });
   } catch (e) { alert(e.message); }
+  loadAll();
 }
 
-// 기능 1: 전체 빵 목록에서 이번 회차 생산 수량 등록
 async function loadBreads() {
   const breads = await api('/breads?all=1');
   document.getElementById('breads').innerHTML = breads.map(b => `
@@ -89,19 +91,22 @@ async function loadBreads() {
       <td class="bread-name">${b.name}</td>
       <td>${b.on_sale ? '<span class="badge paid">판매중</span>' : '<span class="badge wait">미등록</span>'}</td>
       <td>${b.on_sale ? (b.remaining > 0 ? b.remaining + '개' : '<span class="soldout">품절</span>') : '-'}</td>
-      <td><input type="number" min="1" id="stock-${b.id}"> <button onclick="addStock(${b.id})">등록</button></td>
+      <td>${b.on_sale ? `${b.mobile_used} / ${b.mobile_limit}개` : '-'}</td>
+      <td><input type="number" min="1" id="stock-${b.id}"></td>
+      <td><input type="number" min="0" value="0" id="mobile-${b.id}"></td>
+      <td><button onclick="addStock(${b.id})">등록</button></td>
     </tr>`).join('');
 }
 
 async function addStock(id) {
   const qty = Number(document.getElementById('stock-' + id).value);
+  const mobile = Number(document.getElementById('mobile-' + id).value);
   try {
-    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty }) });
-    loadBreads();
+    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty, mobile }) });
   } catch (e) { alert(e.message); }
+  loadBreads();
 }
 
-// 기능 5: 선택한 영업일의 빵별 예약 수량(취소 제외) + 대기 번호별 최종 상태
 async function loadReport(dayId, date) {
   const r = await api(`/days/${dayId}/report`);
   document.getElementById('report').innerHTML = `
