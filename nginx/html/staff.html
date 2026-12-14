@@ -1,4 +1,4 @@
-<!-- 역할: 직원·운영자 화면 - 생산 수량 등록, 현장 손님 등록, 대기열 관리, 영업 종료 내역 -->
+<!-- 역할: 직원·운영자 화면 - 영업 시작/종료, 생산 수량 등록, 현장 손님 등록, 대기열 관리, 날짜별 영업 종료 내역 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -6,6 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>성심당 직원·운영자</title>
   <link rel="stylesheet" href="style.css">
+  <style>
+    input[type=date] { padding: 8px; border: 1px solid #d9c3a9; border-radius: 8px; font-size: 15px; }
+    #dayList button { margin: 4px 4px 0 0; }
+  </style>
 </head>
 <body>
   <div class="header">
@@ -14,6 +18,14 @@
   </div>
 
   <main class="wide">
+    <section>
+      <h2>영업 관리</h2>
+      <p id="dayStatus"></p>
+      <input type="date" id="bizDate">
+      <button onclick="startDay()">영업 시작</button>
+      <button class="sub" onclick="closeDay()">영업 종료</button>
+    </section>
+
     <section>
       <h2>빵 수량 등록 · 현장 손님 등록</h2>
       <table>
@@ -25,7 +37,7 @@
 
     <section>
       <h2>대기열 (현장 + 모바일)</h2>
-      <p class="hint">수령 완료된 손님은 목록에서 빠지고, 아래 영업 종료 내역에서 확인할 수 있어요.</p>
+      <p class="hint">수령 완료된 손님은 목록에서 빠지고, 영업 종료 후 날짜별 내역에서 확인할 수 있어요.</p>
       <table>
         <thead><tr><th>번호</th><th>경로</th><th>등록</th><th>예약</th><th>상태</th><th>변경</th></tr></thead>
         <tbody id="queue"></tbody>
@@ -33,7 +45,8 @@
     </section>
 
     <section>
-      <h2>영업 종료 내역 <button class="sub" onclick="loadReport()">조회</button></h2>
+      <h2>영업 종료 내역</h2>
+      <div id="dayList"></div>
       <div id="report"></div>
     </section>
   </main>
@@ -49,7 +62,36 @@ async function api(path, options = {}) {
   return data;
 }
 
-function loadAll() { loadBreads(); loadQueue(); }
+function loadAll() { loadDays(); loadBreads(); loadQueue(); }
+
+// 영업 관리: 현재 영업일 표시 + 종료된 날짜 목록
+async function loadDays() {
+  const days = await api('/days');
+  const open = days.find(d => d.status === '영업중');
+  document.getElementById('dayStatus').innerHTML = open
+    ? `현재 영업일 <b>${open.biz_date}</b> <span class="badge call">영업중</span> (${open.opened} 시작)`
+    : `<span class="badge wait">영업 전</span> 날짜를 선택하고 영업을 시작하세요`;
+  const closed = days.filter(d => d.status === '종료');
+  document.getElementById('dayList').innerHTML = closed.length === 0
+    ? '<p class="hint">아직 종료된 영업일이 없습니다</p>'
+    : closed.map(d => `<button class="sub" onclick="loadReport(${d.id}, '${d.biz_date}')">${d.biz_date} (${d.opened}~${d.closed})</button>`).join('');
+}
+
+async function startDay() {
+  const date = document.getElementById('bizDate').value;
+  try {
+    await api('/days', { method: 'POST', body: JSON.stringify({ date }) });
+    loadAll();
+  } catch (e) { alert(e.message); }
+}
+
+async function closeDay() {
+  if (!confirm('영업을 종료할까요? 종료 후에는 새 손님을 받을 수 없습니다.')) return;
+  try {
+    await api('/days/close', { method: 'POST' });
+    loadAll();
+  } catch (e) { alert(e.message); }
+}
 
 // 기능 1: 빵별 남은 수량 + 생산 수량 등록 입력칸
 async function loadBreads() {
@@ -107,21 +149,24 @@ async function changeStatus(no, status) {
   } catch (e) { alert(e.message); }
 }
 
-// 기능 5: 당일 빵별 예약 수량 + 대기 번호별 최종 상태
-async function loadReport() {
-  const r = await api('/report');
+// 기능 5: 선택한 영업일의 빵별 예약 수량 + 대기 번호별 최종 상태
+async function loadReport(dayId, date) {
+  const r = await api(`/days/${dayId}/report`);
   document.getElementById('report').innerHTML = `
-    <h3>빵별 예약 수량</h3>
-    <table><tr><th>빵</th><th>예약 수량</th><th>남은 수량</th></tr>
-      ${r.breads.map(b => `<tr><td class="bread-name">${b.name}</td><td>${b.reserved}개</td><td>${b.remaining}개</td></tr>`).join('')}
+    <h3>${date} 빵별 예약 수량</h3>
+    <table><tr><th>빵</th><th>예약 수량</th></tr>
+      ${r.breads.map(b => `<tr><td class="bread-name">${b.name}</td><td>${b.reserved}개</td></tr>`).join('')}
     </table>
-    <h3>대기 번호별 최종 상태</h3>
+    <h3>${date} 대기 번호별 최종 상태</h3>
     <table><tr><th>번호</th><th>경로</th><th>예약</th><th>최종 상태</th></tr>
       ${r.tickets.map(t => `<tr><td><b>${t.id}</b></td><td><span class="badge ${CHANNEL[t.channel]}">${t.channel}</span></td>
         <td>${t.items}</td><td><span class="badge ${BADGE[t.status]}">${t.status}</span></td></tr>`).join('')}
     </table>`;
 }
 
+// 날짜 기본값: 오늘 (한국 시간)
+const now = new Date();
+document.getElementById('bizDate').value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 loadAll();
 </script>
 </body>
