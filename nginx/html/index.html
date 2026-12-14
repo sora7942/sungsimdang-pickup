@@ -1,4 +1,4 @@
-<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진(1인 최대 표시), 모바일 예약(수량 확보 -> 바로 결제 -> 승인번호), 상태 조회 -->
+<!-- 역할: 손님 화면 - 영업 전/종료 안내, 내 예약(이 휴대폰에서 한 예약만, 3초마다 자동 갱신·호출 알림), 호출 현황판, 빵 예약·결제 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -6,18 +6,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>성심당 대기·픽업</title>
   <link rel="stylesheet" href="style.css">
+  <style>
+    .board-no { display: inline-block; min-width: 44px; padding: 6px 10px; margin: 3px; border-radius: 8px;
+                background: #f3ece4; font-weight: bold; text-align: center; }
+    .board-no.called { background: #ff9800; color: #fff; font-size: 20px; }
+    .call-alert { background: #ff9800; color: #fff; border-radius: 10px; padding: 12px; font-size: 18px; margin-bottom: 8px; }
+  </style>
 </head>
 <body>
   <div class="header">
     <h1>🥐 성심당 대기·픽업</h1>
-    <div class="flow"><span>① 예약 (수량 확보)</span><span>② 바로 결제 → 승인번호</span><span>③ 호출</span><span>④ 승인번호 확인 후 수령</span></div>
+    <div class="flow"><span>① 예약 (수량 확보)</span><span>② 바로 결제 → 승인번호</span><span>③ 호출 알림 (자동)</span><span>④ 승인번호 확인 후 수령</span></div>
   </div>
 
   <main>
     <div id="closedView"></div>
     <div id="openView" style="display:none">
+      <section id="mineSection" style="display:none">
+        <h2>내 예약 <span class="hint">이 휴대폰에서 한 예약 · 자동 갱신</span></h2>
+        <div id="mine"></div>
+      </section>
+
       <section>
-        <h2>오늘의 빵 <button class="sub" onclick="init()">새로고침</button></h2>
+        <h2>호출 현황판 <span class="hint">번호만 표시 · 자동 갱신</span></h2>
+        <div id="board"></div>
+      </section>
+
+      <section>
+        <h2>오늘의 빵</h2>
         <div id="mobileNotice"></div>
         <div class="notice">⚠️ 현장 줄 상황에 따라 예약한 빵이 <b>품절 처리</b>될 수 있어요.
           여러 종류를 예약했다면 <b>해당 빵만</b> 품절 처리되고 그 금액은 환불돼요. 빵마다 <b>1인당 구매 개수</b>가 정해져 있어요.</div>
@@ -27,17 +43,6 @@
           <input type="tel" id="phone4" maxlength="4" inputmode="numeric" placeholder="전화번호 뒷자리 4자리">
         </div>
         <button class="big" id="reserveBtn" onclick="reserve()">예약하고 결제하기</button>
-        <div id="result"></div>
-      </section>
-
-      <section>
-        <h2>내 상태 조회</h2>
-        <div class="form-row">
-          <input type="text" id="query" placeholder="오늘 대기 번호 또는 전화번호 뒷자리">
-          <button onclick="lookup('no')">번호로 조회</button>
-          <button class="sub" onclick="lookup('phone')">뒷자리로 조회</button>
-        </div>
-        <div id="status"></div>
       </section>
     </div>
   </main>
@@ -46,6 +51,8 @@
 const IMAGE_BASE = 'https://sungsimdang-bread-2224048.s3.ap-northeast-2.amazonaws.com/';  // S3 사진 주소
 const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
 let bizDate = '';
+let memoryMine = [];        // 브라우저 저장소를 못 쓸 때 대신 쓰는 목록
+const lastStatus = {};      // 호출로 바뀐 순간을 알아내기 위한 이전 상태
 
 async function api(path, options = {}) {
   const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
@@ -54,8 +61,25 @@ async function api(path, options = {}) {
   return data;
 }
 
-function saveApproval(dayNo, no) { try { localStorage.setItem(`approval-${bizDate}-${dayNo}`, no); } catch (e) {} }
-function loadApproval(dayNo) { try { return localStorage.getItem(`approval-${bizDate}-${dayNo}`); } catch (e) { return null; } }
+// 이 휴대폰에서 한 예약 목록 {id, token} - 토큰은 이 기기에만 있으므로 다른 휴대폰에서는 볼 수 없음
+function myKey() { return 'my-tickets-' + bizDate; }
+function getMine() {
+  try { const s = localStorage.getItem(myKey()); return s ? JSON.parse(s) : memoryMine; } catch (e) { return memoryMine; }
+}
+function addMine(id, token) {
+  memoryMine = [...getMine(), { id, token }];
+  try { localStorage.setItem(myKey(), JSON.stringify(memoryMine)); } catch (e) {}
+}
+
+// 자동 갱신 때 입력 중인 값이 지워지지 않도록 저장했다가 다시 넣음
+function saveInputs(box) {
+  const v = {};
+  box.querySelectorAll('input').forEach(i => { v[i.id || i.dataset.id] = i.value; });
+  return v;
+}
+function restoreInputs(box, v) {
+  box.querySelectorAll('input').forEach(i => { const k = i.id || i.dataset.id; if (k in v) i.value = v[k]; });
+}
 
 async function init() {
   const d = await api('/days/current');
@@ -67,7 +91,7 @@ async function init() {
       ? `<section class="closed"><div class="big-icon">🌙</div><h2 style="justify-content:center">오늘 영업이 종료되었습니다</h2>
          <p class="hint">${d.biz_date} 영업 종료 · 다음 영업일에 다시 찾아주세요</p></section>`
       : `<section class="closed"><div class="big-icon">🍞</div><h2 style="justify-content:center">영업 준비 중입니다</h2>
-         <p class="hint">빵을 굽고 있어요. 영업이 시작되면 예약할 수 있어요</p></section>`;
+         <p class="hint">빵을 굽고 있어요. 영업이 시작되면 자동으로 예약 화면이 열려요</p></section>`;
     return;
   }
   bizDate = d.biz_date;
@@ -77,16 +101,26 @@ async function init() {
     <div class="notice">⏰ 오픈 후 20분은 현장 손님 우선이에요. 모바일 예약은 <b>${d.mobile_open}</b>부터 가능합니다.<br>
       <button class="demo" onclick="skip20()">[시연용] 20분 건너뛰기</button></div>`;
   document.getElementById('reserveBtn').disabled = !d.mobile_ready;
-  loadBreads();
+  await Promise.all([loadMine(), loadBoard(), loadBreads()]);
 }
 
 async function skip20() {
   try { await api('/days/skip', { method: 'POST' }); init(); } catch (e) { alert(e.message); }
 }
 
-async function loadBreads() {
+async function loadBoard() {
+  const b = await api('/board');
+  document.getElementById('board').innerHTML = `
+    <div>🔔 지금 호출 중: ${b.called.length ? b.called.map(n => `<span class="board-no called">${n}</span>`).join('') : '<span class="hint">없음</span>'}</div>
+    <div style="margin-top:6px">⏳ 대기 중 (${b.waiting.length}명): ${b.waiting.map(n => `<span class="board-no">${n}</span>`).join('') || '<span class="hint">없음</span>'}</div>`;
+}
+
+async function loadBreads(reset = false) {
+  const box = document.getElementById('breads');
+  if (!reset && box.contains(document.activeElement)) return;   // 수량 입력 중이면 이번 갱신은 건너뜀
+  const saved = reset ? {} : saveInputs(box);
   const breads = await api('/breads');
-  document.getElementById('breads').innerHTML = breads.length === 0
+  box.innerHTML = breads.length === 0
     ? '<p class="hint">아직 나온 빵이 없어요</p>'
     : breads.map(b => {
         const max = b.per_person_limit > 0 ? Math.min(b.mobile_left, b.per_person_limit) : b.mobile_left;
@@ -101,6 +135,44 @@ async function loadBreads() {
              <input type="number" min="0" max="${max}" value="0" data-id="${b.id}">`}
       </div>`;
       }).join('');
+  restoreInputs(box, saved);
+}
+
+async function loadMine() {
+  const list = getMine().slice().reverse();   // 최근 예약이 위로
+  document.getElementById('mineSection').style.display = list.length ? '' : 'none';
+  if (list.length === 0) return;
+  const tickets = await Promise.all(list.map(m =>
+    api(`/tickets/${m.id}/mine?token=${encodeURIComponent(m.token)}`).catch(() => null)));
+  document.getElementById('mine').innerHTML = tickets.map((t, i) => t ? card(t, list[i].token) : '').join('');
+}
+
+function card(t, token) {
+  if (t.status === '호출' && lastStatus[t.id] !== '호출' && navigator.vibrate) navigator.vibrate([300, 100, 300]);
+  lastStatus[t.id] = t.status;
+  const alertBox = t.status === '호출'
+    ? `<div class="call-alert">🔔 <b>호출되었습니다!</b> 픽업대로 와서 ${t.paid ? '아래 승인번호를 직원에게 보여주세요' : '결제 후 빵을 받아 가세요'}</div>` : '';
+  return `
+    <div class="ticket">${alertBox}
+      대기 번호 <div class="no">${t.day_no}번</div>
+      <span class="badge ${BADGE[t.status]}">${t.status}</span>
+      ${t.status === '대기' ? ` · 내 앞 대기 <b>${t.ahead}명</b>` : ''}<br>
+      예약: ${t.items}<br>결제: ${payText(t, token)}
+    </div>`;
+}
+
+function payText(t, token) {
+  const someOut = t.items.includes('품절');
+  if (t.status === '취소') return someOut
+    ? `<span class="badge cancel">현장 우선으로 모든 품목 품절</span>${t.paid ? ' · 전액 환불(모의)' : ''}`
+    : '<span class="badge cancel">결제 시간 초과로 자동 취소</span>';
+  if (t.paid) return '<span class="badge paid">결제 완료</span>' + (someOut ? ' · 품절 품목 부분 환불(모의)' : '') +
+    (t.status === '수령완료' ? '' : `<br>승인번호 <b style="font-size:26px; letter-spacing:3px">${t.approval_no}</b>
+      <br><span class="hint">빵을 받을 때 이 화면을 직원에게 보여주세요</span>`);
+  if (t.status === '대기' || t.status === '호출')
+    return `<span class="badge unpaid">미결제</span> ${t.status === '대기' ? `<b>${t.deadline}</b>까지 결제해야 확정돼요 ` : ''}
+      <button onclick="pay(${t.id}, '${token}')">결제하기 (모의)</button>`;
+  return '<span class="badge unpaid">미결제</span>';
 }
 
 async function reserve() {
@@ -112,59 +184,22 @@ async function reserve() {
   if (!confirm('현장 줄 상황에 따라 예약한 빵이 품절 처리될 수 있어요.\n여러 종류를 예약했다면 해당 빵만 품절 처리되고 환불돼요.\n\n예약하고 결제할까요?')) return;
   try {
     const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '모바일', name, phone4, items }) });
-    document.getElementById('result').innerHTML = `
-      <div class="ticket">빵을 확보했어요 · 대기 번호 <div class="no">${r.ticket_no}번</div>
-        <b>${r.deadline}</b>까지 결제해야 확정돼요. 시간이 지나면 자동 취소돼요.
-        <button class="big" onclick="pay(${r.id}, ${r.ticket_no})">결제하기 (모의)</button></div>`;
-    document.getElementById('query').value = r.ticket_no;
+    addMine(r.id, r.token);
+    await loadMine();
+    document.getElementById('mineSection').scrollIntoView({ behavior: 'smooth' });
   } catch (e) { alert(e.message); }
-  loadBreads();
+  loadBreads(true);
 }
 
-async function pay(id, dayNo) {
+async function pay(id, token) {
   try {
-    const r = await api(`/tickets/${id}/pay`, { method: 'POST' });
-    saveApproval(dayNo, r.approval_no);
-    document.getElementById('result').innerHTML = `
-      <div class="ticket">✅ 결제 완료 (모의) · 대기 번호 <div class="no">${dayNo}번</div>
-        승인번호 <b style="font-size:26px; letter-spacing:3px">${r.approval_no}</b><br>
-        <span class="hint">빵을 받을 때 이 화면을 직원에게 보여주세요. 직원이 승인번호를 확인한 뒤 전달해요 (화면 캡처 권장)</span></div>`;
-    document.getElementById('query').value = dayNo;
-    lookup('no');
+    await api(`/tickets/${id}/pay`, { method: 'POST', body: JSON.stringify({ token }) });
   } catch (e) { alert(e.message); }
-}
-
-function payText(t) {
-  const someOut = t.items.includes('품절');
-  if (t.status === '취소') return someOut
-    ? `<span class="badge cancel">현장 우선으로 모든 품목 품절</span>${t.paid ? ' · 전액 환불(모의)' : ''}`
-    : '<span class="badge cancel">결제 시간 초과로 자동 취소</span>';
-  if (t.paid) {
-    const ap = loadApproval(t.day_no);
-    return '<span class="badge paid">결제 완료</span>' + (someOut ? ' · 품절 품목 부분 환불(모의)' : '') +
-      (ap ? `<br>승인번호 <b>${ap}</b> (수령 시 직원에게 보여주세요)`
-          : '<br><span class="hint">승인번호는 결제한 휴대폰에서만 확인할 수 있어요</span>');
-  }
-  if (t.channel === '모바일' && t.status === '대기')
-    return `<span class="badge unpaid">미결제</span> ${t.deadline}까지 <button onclick="pay(${t.id}, ${t.day_no})">결제하기 (모의)</button>`;
-  return '<span class="badge unpaid">미결제</span> 매장에서 결제';
-}
-
-async function lookup(mode) {
-  const v = document.getElementById('query').value.trim();
-  if (!v) return;
-  try {
-    const t = await api(mode === 'no' ? '/tickets/' + v : '/tickets/lookup?phone4=' + encodeURIComponent(v));
-    document.getElementById('status').innerHTML = `
-      <div class="status-box"><b>${t.day_no}번</b> ${t.name || ''} (${t.phone4 || ''}) · <span class="badge ${BADGE[t.status]}">${t.status}</span><br>
-        ${t.status === '대기' || t.status === '호출' ? `내 앞 대기: <b>${t.ahead}명</b><br>` : ''}
-        예약: ${t.items}<br>결제: ${payText(t)}</div>`;
-  } catch (e) {
-    document.getElementById('status').innerHTML = `<div class="status-box">${e.message}</div>`;
-  }
+  loadMine();
 }
 
 init();
+setInterval(() => init().catch(() => {}), 3000);   // 3초마다 자동 갱신 (새로고침 버튼 불필요)
 </script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-<!-- 역할: 운영자 화면 - 영업 전 재고 등록(생산·모바일 수량, 1인당 최대 개수), 영업 시작/종료, 날짜별 영업 종료 내역 -->
+<!-- 역할: 운영자 화면 - 영업 전 재고 등록(생산·모바일 수량, 1인당 최대 개수), 영업 시작/종료, 날짜별 영업 종료 내역 (5초마다 자동 갱신) -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -12,7 +12,7 @@
   <div class="header">
     <h1>👨‍🍳 성심당 운영자 화면</h1>
     <div class="flow nav"><a href="/">손님</a><a href="/staff.html">직원</a><a href="/architecture.html">구성도</a>
-      <button class="sub" onclick="loadAll()">새로고침</button></div>
+      <span>⟳ 5초마다 자동 갱신</span></div>
   </div>
 
   <main class="wide">
@@ -53,7 +53,17 @@ async function api(path, options = {}) {
   return data;
 }
 
-function loadAll() { loadDays(); loadBreads(); }
+// 자동 갱신 때 입력 중인 값이 지워지지 않도록 저장했다가 다시 넣음
+function saveInputs(box) {
+  const v = {};
+  box.querySelectorAll('input').forEach(i => { v[i.id || i.dataset.id] = i.value; });
+  return v;
+}
+function restoreInputs(box, v) {
+  box.querySelectorAll('input').forEach(i => { const k = i.id || i.dataset.id; if (k in v) i.value = v[k]; });
+}
+
+function loadAll(reset = false) { return Promise.all([loadDays(), loadBreads(reset)]); }
 
 async function loadDays() {
   const days = await api('/days');
@@ -82,12 +92,15 @@ async function closeDay() {
   try {
     await api(`/days/${openDayId}/close`, { method: 'POST' });
   } catch (e) { alert(e.message); }
-  loadAll();
+  loadAll(true);
 }
 
-async function loadBreads() {
+async function loadBreads(reset = false) {
+  const box = document.getElementById('breads');
+  if (!reset && box.contains(document.activeElement)) return;   // 입력 중이면 이번 갱신은 건너뜀
+  const saved = reset ? {} : saveInputs(box);
   const breads = await api('/breads?all=1');
-  document.getElementById('breads').innerHTML = breads.map(b => `
+  box.innerHTML = breads.map(b => `
     <tr>
       <td class="bread-name">${b.name}</td>
       <td>${b.on_sale ? '<span class="badge paid">판매중</span>' : '<span class="badge wait">미등록</span>'}</td>
@@ -98,6 +111,7 @@ async function loadBreads() {
       <td><input type="number" min="0" value="0" id="mobile-${b.id}"></td>
       <td><button onclick="addStock(${b.id})">등록</button></td>
     </tr>`).join('');
+  restoreInputs(box, saved);
 }
 
 async function addStock(id) {
@@ -106,8 +120,8 @@ async function addStock(id) {
   const limit = Number(document.getElementById('limit-' + id).value);
   try {
     await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty, mobile, limit }) });
+    loadBreads(true);
   } catch (e) { alert(e.message); }
-  loadBreads();
 }
 
 async function loadReport(dayId, date) {
@@ -129,6 +143,7 @@ async function loadReport(dayId, date) {
 const now = new Date();
 document.getElementById('bizDate').value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 loadAll();
+setInterval(() => loadAll().catch(() => {}), 5000);   // 5초마다 자동 갱신 (모바일 예약 수량 등)
 </script>
 </body>
 </html>

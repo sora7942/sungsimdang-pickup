@@ -1,4 +1,4 @@
-<!-- 역할: 직원 화면 - [접수 시작]으로 현장 우선 기준점 설정, 현장 손님 등록(1인당 한도 표시), 대기열 관리(승인번호 확인 후 수령) -->
+<!-- 역할: 직원 화면 - [접수 시작]으로 현장 우선 기준점 설정, 현장 손님 등록, 대기열 관리(3초마다 자동 갱신, 승인번호 확인 후 수령) -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -11,7 +11,7 @@
   <div class="header">
     <h1>🥖 성심당 직원 화면</h1>
     <div class="flow nav"><a href="/">손님</a><a href="/admin.html">운영자</a><a href="/architecture.html">구성도</a>
-      <button class="sub" onclick="loadAll()">새로고침</button></div>
+      <span>⟳ 3초마다 자동 갱신</span></div>
   </div>
 
   <main class="wide">
@@ -22,7 +22,8 @@
 
     <section>
       <h2>현장 손님 접수</h2>
-      <p class="hint">손님이 주문을 말하기 시작하면 먼저 [접수 시작]을 누르세요. 그 시각 이후에 들어온 모바일 예약보다 현장 접수가 우선이에요.</p>
+      <p class="hint">손님이 주문을 말하기 시작하면 먼저 [접수 시작]을 누르세요. 그 시각 이후에 들어온 모바일 예약보다 현장 접수가 우선이에요.
+        등록 후 손님에게 대기 번호를 알려주세요 (손님 화면의 호출 현황판에서 확인 가능).</p>
       <button onclick="startWalkin()">접수 시작</button>
       <span id="walkinInfo" class="hint"></span>
       <div class="form-row">
@@ -38,7 +39,7 @@
 
     <section>
       <h2>대기열 (현장 + 모바일)</h2>
-      <p class="hint">결제한 모바일 손님은 [수령 완료] 때 손님 결제 화면의 승인번호를 입력해야 해요. 수령 완료·취소된 손님은 목록에서 빠져요.</p>
+      <p class="hint">결제한 모바일 손님은 [수령 완료] 때 손님 화면의 승인번호를 입력해야 해요. 수령 완료·취소된 손님은 목록에서 빠져요.</p>
       <table>
         <thead><tr><th>번호</th><th>이름(뒷자리)</th><th>경로</th><th>등록</th><th>예약</th><th>결제</th><th>상태</th><th>변경</th></tr></thead>
         <tbody id="queue"></tbody>
@@ -59,7 +60,17 @@ async function api(path, options = {}) {
   return data;
 }
 
-function loadAll() { loadDayStatus(); loadBreads(); loadQueue(); }
+// 자동 갱신 때 입력 중인 값이 지워지지 않도록 저장했다가 다시 넣음
+function saveInputs(box) {
+  const v = {};
+  box.querySelectorAll('input').forEach(i => { v[i.id || i.dataset.id] = i.value; });
+  return v;
+}
+function restoreInputs(box, v) {
+  box.querySelectorAll('input').forEach(i => { const k = i.id || i.dataset.id; if (k in v) i.value = v[k]; });
+}
+
+function loadAll(reset = false) { return Promise.all([loadDayStatus(), loadBreads(reset), loadQueue()]); }
 
 async function loadDayStatus() {
   const d = await api('/days/current');
@@ -68,9 +79,12 @@ async function loadDayStatus() {
     : `<span class="badge wait">${d.state}</span> 운영자가 영업을 시작하면 손님을 받을 수 있어요`;
 }
 
-async function loadBreads() {
+async function loadBreads(reset = false) {
+  const box = document.getElementById('breads');
+  if (!reset && box.contains(document.activeElement)) return;   // 수량 입력 중이면 이번 갱신은 건너뜀
+  const saved = reset ? {} : saveInputs(box);
   const breads = await api('/breads');
-  document.getElementById('breads').innerHTML = breads.length === 0
+  box.innerHTML = breads.length === 0
     ? '<tr><td colspan="4" class="hint">운영자가 등록한 빵이 없습니다</td></tr>'
     : breads.map(b => `
       <tr>
@@ -79,6 +93,7 @@ async function loadBreads() {
         <td>${b.per_person_limit > 0 ? b.per_person_limit + '개' : '제한 없음'}</td>
         <td><input type="number" min="0" ${b.per_person_limit > 0 ? `max="${b.per_person_limit}"` : ''} value="0" class="walkin" data-id="${b.id}"></td>
       </tr>`).join('');
+  restoreInputs(box, saved);
 }
 
 async function startWalkin() {
@@ -107,8 +122,8 @@ async function registerWalkin() {
     document.getElementById('walkinBtn').disabled = true;
     document.getElementById('name').value = '';
     document.getElementById('phone4').value = '';
-  } catch (e) { alert(e.message); }
-  loadAll();
+    loadAll(true);
+  } catch (e) { alert(e.message); loadAll(); }
 }
 
 function payCell(t) {
@@ -139,7 +154,7 @@ async function loadQueue() {
 async function changeStatus(id, status, needCode) {
   let code = '';
   if (status === '수령완료' && needCode) {
-    code = prompt('손님 결제 완료 화면의 승인번호 8자리를 입력하세요');
+    code = prompt('손님 화면의 승인번호 8자리를 입력하세요');
     if (code === null) return;
   }
   try {
@@ -149,6 +164,7 @@ async function changeStatus(id, status, needCode) {
 }
 
 loadAll();
+setInterval(() => loadAll().catch(() => {}), 3000);   // 3초마다 자동 갱신 (모바일 예약이 들어오면 바로 보임)
 </script>
 </body>
 </html>

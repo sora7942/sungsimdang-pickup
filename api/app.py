@@ -44,6 +44,7 @@ ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pay_deadline TIMESTAMPTZ;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS approval_no TEXT;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS token TEXT;                              -- 예약한 휴대폰에만 주는 비밀 값
 CREATE UNIQUE INDEX IF NOT EXISTS tickets_day_no ON tickets (day_id, day_no);
 CREATE TABLE IF NOT EXISTS reservations (
   id SERIAL PRIMARY KEY,
@@ -60,7 +61,7 @@ ON CONFLICT (name) DO UPDATE SET image = EXCLUDED.image;
 
 
 def ticket_sql(where, order="t.id"):
-    """대기 정보 + 예약 내용 (승인번호는 절대 포함하지 않음)"""
+    """대기 정보 + 예약 내용 (승인번호·토큰은 포함하지 않음)"""
     return f"""
 SELECT t.id, t.day_id, t.day_no, t.channel, t.status, t.name, t.phone4, t.paid,
        to_char(t.created_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS time,
@@ -342,12 +343,14 @@ def create_ticket():
                 cur.execute("SELECT id FROM business_days WHERE id = %s FOR UPDATE", (day["id"],))
                 cur.execute("SELECT COALESCE(MAX(day_no), 0) + 1 FROM tickets WHERE day_id = %s", (day["id"],))
                 day_no = cur.fetchone()[0]
-                cur.execute("""INSERT INTO tickets (channel, day_id, day_no, name, phone4, pay_deadline)
+                # token: 예약한 휴대폰만 가지는 무작위 값 -> 이 값이 있어야 내 예약 확인·결제 가능
+                cur.execute("""INSERT INTO tickets (channel, day_id, day_no, name, phone4, pay_deadline, token)
                                VALUES (%s, %s, %s, %s, %s,
-                                       CASE WHEN %s THEN now() + make_interval(mins => %s) END)
-                               RETURNING id, to_char(pay_deadline AT TIME ZONE 'Asia/Seoul', 'HH24:MI')""",
+                                       CASE WHEN %s THEN now() + make_interval(mins => %s) END,
+                                       md5(random()::text || clock_timestamp()::text))
+                               RETURNING id, to_char(pay_deadline AT TIME ZONE 'Asia/Seoul', 'HH24:MI'), token""",
                             (channel, day["id"], day_no, name, phone4, channel == "모바일", PAY_MINUTES))
-                ticket_id, deadline = cur.fetchone()
+                ticket_id, deadline, token = cur.fetchone()
                 canceled = 0
                 for bread_id, qty in items:
                     check_person_limit(cur, day["id"], ticket_id, name, phone4, bread_id, qty)
@@ -359,13 +362,14 @@ def create_ticket():
                                    WHERE t.day_id = %s AND t.channel = '모바일' AND t.status IN ('대기', '호출')
                                      AND NOT EXISTS (SELECT 1 FROM reservations r
                                                      WHERE r.ticket_id = t.id AND NOT r.canceled)""", (day["id"],))
-        return jsonify(id=ticket_id, ticket_no=day_no, deadline=deadline, canceled=canceled), 201
+        return jsonify(id=ticket_id, ticket_no=day_no, deadline=deadline, token=token, canceled=canceled), 201
     except ValueError as e:
         return jsonify(error=str(e)), 409
     finally:
         conn.close()
 
 
+# 직원 화면용 대기열 (오늘 전체)
 @app.get("/api/tickets")
 def list_tickets():
     expire_unpaid()
@@ -375,46 +379,49 @@ def list_tickets():
     return jsonify(query(QUEUE_SQL, (day["id"],)))
 
 
-def ticket_info(t):
-    ahead = 0
-    if t["status"] in ("대기", "호출"):
-        ahead = query("""SELECT COUNT(*) AS n FROM tickets
-                         WHERE day_id = %s AND day_no < %s AND status IN ('대기', '호출')""",
-                      (t["day_id"], t["day_no"]), one=True)["n"]
-    return jsonify(dict(t, ahead=ahead))
-
-
-@app.get("/api/tickets/<int:no>")
-def get_ticket(no):
+# 호출 현황판: 번호만 공개 (이름·품목 없음) -> 현장 손님도 자기 차례 확인
+@app.get("/api/board")
+def board():
     expire_unpaid()
     day = open_day()
-    t = query(ticket_sql("t.day_id = %s AND t.day_no = %s"), (day["id"], no), one=True) if day else None
-    if t is None:
-        return jsonify(error="오늘 해당 대기 번호가 없습니다"), 404
-    return ticket_info(t)
+    if day is None:
+        return jsonify(called=[], waiting=[])
+    rows = query("""SELECT day_no, status FROM tickets
+                    WHERE day_id = %s AND status IN ('대기', '호출') ORDER BY day_no""", (day["id"],))
+    return jsonify(called=[r["day_no"] for r in rows if r["status"] == "호출"],
+                   waiting=[r["day_no"] for r in rows if r["status"] == "대기"])
 
 
-@app.get("/api/tickets/lookup")
-def lookup_ticket():
+def ahead_of(t):
+    """내 앞에 남은 대기 인원"""
+    if t["status"] not in ("대기", "호출"):
+        return 0
+    return query("""SELECT COUNT(*) AS n FROM tickets
+                    WHERE day_id = %s AND day_no < %s AND status IN ('대기', '호출')""",
+                 (t["day_id"], t["day_no"]), one=True)["n"]
+
+
+# 내 예약: 예약 번호(id) + 토큰이 둘 다 맞아야만 보여줌. 승인번호도 이 경우에만 돌려줌
+@app.get("/api/tickets/<int:tid>/mine")
+def my_ticket(tid):
     expire_unpaid()
-    day = open_day()
-    phone4 = request.args.get("phone4", "")
-    t = None
-    if day:
-        t = query(ticket_sql("t.day_id = %s AND t.phone4 = %s", order="t.id DESC"), (day["id"], phone4), one=True)
+    token = request.args.get("token", "")
+    t = query(ticket_sql("t.id = %s AND t.token = %s"), (tid, token), one=True)
     if t is None:
-        return jsonify(error="해당 전화번호의 오늘 대기가 없습니다"), 404
-    return ticket_info(t)
+        return jsonify(error="예약 정보를 찾을 수 없습니다"), 404
+    approval = query("SELECT approval_no FROM tickets WHERE id = %s", (tid,), one=True)["approval_no"]
+    return jsonify(dict(t, ahead=ahead_of(t), approval_no=approval))
 
 
-# 모의 결제: 승인번호를 만들어 DB에 저장하고, 결제한 손님에게만 돌려줌
+# 모의 결제: 토큰이 맞을 때만 결제하고 승인번호를 만들어 DB에 저장
 @app.post("/api/tickets/<int:tid>/pay")
 def pay_ticket(tid):
     expire_unpaid()
+    token = (request.get_json() or {}).get("token", "")
     t = query("""UPDATE tickets SET paid = true,
                         approval_no = lpad((floor(random() * 100000000))::bigint::text, 8, '0')
-                 WHERE id = %s AND channel = '모바일' AND paid = false AND status IN ('대기', '호출')
-                 RETURNING id, day_no, approval_no""", (tid,), one=True)
+                 WHERE id = %s AND token = %s AND channel = '모바일' AND paid = false AND status IN ('대기', '호출')
+                 RETURNING id, day_no, approval_no""", (tid, token), one=True)
     if t is None:
         return jsonify(error="결제할 수 없습니다 (이미 결제했거나 취소된 예약)"), 409
     return jsonify(t)
