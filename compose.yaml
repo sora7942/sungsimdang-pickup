@@ -1,0 +1,13 @@
+# 역할: nginx(화면)와 api(Flask)를 함께 실행. DB는 컨테이너가 아니라 RDS에 있다.
+services:
+  api:
+    build: ./api
+    env_file: .env          # RDS 접속 주소(DATABASE_URL). GitHub에는 올리지 않음
+    restart: always
+  nginx:
+    build: ./nginx
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: always
