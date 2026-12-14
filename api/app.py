@@ -16,7 +16,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS breads (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  remaining INT NOT NULL DEFAULT 0 CHECK (remaining >= 0)                         -- 남은 수량(전체)
+  remaining INT NOT NULL DEFAULT 0 CHECK (remaining >= 0)
 );
 ALTER TABLE breads ADD COLUMN IF NOT EXISTS image TEXT;                               -- S3 사진 파일 이름
 ALTER TABLE breads ADD COLUMN IF NOT EXISTS on_sale BOOLEAN NOT NULL DEFAULT false;   -- 운영자가 등록한 빵인지
@@ -29,19 +29,20 @@ CREATE TABLE IF NOT EXISTS business_days (
   opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   closed_at TIMESTAMPTZ
 );
-ALTER TABLE business_days ADD COLUMN IF NOT EXISTS mobile_open_at TIMESTAMPTZ;       -- 모바일 예약 시작 시각
+ALTER TABLE business_days ADD COLUMN IF NOT EXISTS mobile_open_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS tickets (
-  id SERIAL PRIMARY KEY,                         -- 내부 번호
-  channel TEXT NOT NULL,                         -- 현장 / 모바일
-  status TEXT NOT NULL DEFAULT '대기',            -- 대기 -> 호출 -> 수령완료 (노쇼·전체 품절은 취소)
+  id SERIAL PRIMARY KEY,
+  channel TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT '대기',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_id INT REFERENCES business_days(id);
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_no INT;                               -- 그날의 대기 번호 (1번부터)
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS day_no INT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS name TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pay_deadline TIMESTAMPTZ;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS approval_no TEXT;                         -- 결제 승인번호 (수령 시 본인 확인)
 CREATE UNIQUE INDEX IF NOT EXISTS tickets_day_no ON tickets (day_id, day_no);
 CREATE TABLE IF NOT EXISTS reservations (
   id SERIAL PRIMARY KEY,
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   bread_id INT NOT NULL REFERENCES breads(id),
   qty INT NOT NULL CHECK (qty > 0)
 );
-ALTER TABLE reservations ADD COLUMN IF NOT EXISTS canceled BOOLEAN NOT NULL DEFAULT false;  -- 현장 우선으로 품절 처리된 품목
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS canceled BOOLEAN NOT NULL DEFAULT false;
 INSERT INTO breads (name, image) VALUES
   ('튀김소보로', 'soboro.jpg'), ('판타롱부추빵', 'buchu.jpg'),
   ('명란바게트', 'myeongran.jpg'), ('보문산메아리', 'bomunsan.jpg')
@@ -58,7 +59,7 @@ ON CONFLICT (name) DO UPDATE SET image = EXCLUDED.image;
 
 
 def ticket_sql(where, order="t.id"):
-    """대기 정보 + 예약 내용(품절 처리된 품목 표시 포함)"""
+    """대기 정보 + 예약 내용 (승인번호는 절대 포함하지 않음)"""
     return f"""
 SELECT t.id, t.day_id, t.day_no, t.channel, t.status, t.name, t.phone4, t.paid,
        to_char(t.created_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS time,
@@ -201,7 +202,6 @@ def skip_mobile_wait():
     return jsonify(day)
 
 
-# 기능 5: 특정 영업일의 빵별 예약 수량(취소·품절 처리 제외) + 대기 번호별 최종 상태
 @app.get("/api/days/<int:day_id>/report")
 def day_report(day_id):
     breads = query("""
@@ -217,7 +217,7 @@ def day_report(day_id):
 @app.get("/api/breads")
 def list_breads():
     expire_unpaid()
-    if request.args.get("all"):   # 운영자: 전체 빵 + 모바일 수량
+    if request.args.get("all"):
         return jsonify(query("""SELECT id, name, image, remaining, on_sale, mobile_limit, mobile_used
                                 FROM breads ORDER BY id"""))
     return jsonify(query("""SELECT id, name, image, remaining,
@@ -225,7 +225,6 @@ def list_breads():
                             FROM breads WHERE on_sale ORDER BY id"""))
 
 
-# 운영자 재고 등록: 생산 수량 + 그중 모바일 판매 수량 (영업 전에도 가능)
 @app.post("/api/breads/<int:bread_id>/stock")
 def add_stock(bread_id):
     data = request.get_json() or {}
@@ -244,7 +243,6 @@ def add_stock(bread_id):
 
 # ---------- 현장 접수 ----------
 
-# 직원이 [접수 시작]을 누른 시각 = 현장 우선 기준점
 @app.post("/api/walkin/start")
 def walkin_start():
     if open_day() is None:
@@ -254,7 +252,7 @@ def walkin_start():
 
 
 def take_stock(cur, channel, bread_id, qty, started_at):
-    """재고 차감. 빵 행을 잠가서 동시 요청을 한 건씩 처리한다. 품절 처리한 모바일 품목 수를 돌려준다.
+    """재고 차감 (빵 행을 잠가서 동시 요청을 한 건씩 처리). 품절 처리한 모바일 품목 수를 돌려준다.
     모바일: 남은 수량 + 운영자가 정한 모바일 수량 안에서만
     현장: 부족하면 [접수 시작] 이후 들어온 모바일 예약(최근 것부터)을 해당 품목만 품절 처리하고 재고를 가져옴"""
     cur.execute("SELECT remaining, on_sale, mobile_limit, mobile_used FROM breads WHERE id = %s FOR UPDATE", (bread_id,))
@@ -292,6 +290,7 @@ def take_stock(cur, channel, bread_id, qty, started_at):
 
 # ---------- 대기·예약 ----------
 
+# 예약 버튼을 누른 순간 수량 확보. 모바일은 바로 결제해야 대기 번호가 확정됨 (10분 안에)
 @app.post("/api/tickets")
 def create_ticket():
     data = request.get_json() or {}
@@ -316,30 +315,28 @@ def create_ticket():
 
     conn = connect()
     try:
-        with conn:  # 하나라도 실패하면 전부 취소
+        with conn:
             with conn.cursor() as cur:
-                # 같은 날 번호 발급을 한 건씩 처리 -> 동시에 와도 번호가 겹치지 않음
                 cur.execute("SELECT id FROM business_days WHERE id = %s FOR UPDATE", (day["id"],))
                 cur.execute("SELECT COALESCE(MAX(day_no), 0) + 1 FROM tickets WHERE day_id = %s", (day["id"],))
                 day_no = cur.fetchone()[0]
                 cur.execute("""INSERT INTO tickets (channel, day_id, day_no, name, phone4, pay_deadline)
                                VALUES (%s, %s, %s, %s, %s,
                                        CASE WHEN %s THEN now() + make_interval(mins => %s) END)
-                               RETURNING id""",
+                               RETURNING id, to_char(pay_deadline AT TIME ZONE 'Asia/Seoul', 'HH24:MI')""",
                             (channel, day["id"], day_no, name, phone4, channel == "모바일", PAY_MINUTES))
-                ticket_id = cur.fetchone()[0]
+                ticket_id, deadline = cur.fetchone()
                 canceled = 0
                 for bread_id, qty in items:
                     canceled += take_stock(cur, channel, bread_id, qty, started_at)
                     cur.execute("INSERT INTO reservations (ticket_id, bread_id, qty) VALUES (%s, %s, %s)",
                                 (ticket_id, bread_id, qty))
                 if canceled:
-                    # 모든 품목이 품절 처리된 모바일 예약은 취소
                     cur.execute("""UPDATE tickets t SET status = '취소'
                                    WHERE t.day_id = %s AND t.channel = '모바일' AND t.status IN ('대기', '호출')
                                      AND NOT EXISTS (SELECT 1 FROM reservations r
                                                      WHERE r.ticket_id = t.id AND NOT r.canceled)""", (day["id"],))
-        return jsonify(ticket_no=day_no, canceled=canceled), 201
+        return jsonify(id=ticket_id, ticket_no=day_no, deadline=deadline, canceled=canceled), 201
     except ValueError as e:
         return jsonify(error=str(e)), 409
     finally:
@@ -356,7 +353,6 @@ def list_tickets():
 
 
 def ticket_info(t):
-    """대기 1건 + 내 앞 대기 인원 (같은 날, 앞 번호, 대기·호출 중)"""
     ahead = 0
     if t["status"] in ("대기", "호출"):
         ahead = query("""SELECT COUNT(*) AS n FROM tickets
@@ -388,12 +384,14 @@ def lookup_ticket():
     return ticket_info(t)
 
 
-# 모의 결제 (내부 번호 id 사용)
+# 모의 결제: 결제가 끝나면 승인번호를 만들어 DB에 저장하고, 결제한 손님에게만 돌려줌
 @app.post("/api/tickets/<int:tid>/pay")
 def pay_ticket(tid):
     expire_unpaid()
-    t = query("""UPDATE tickets SET paid = true
-                 WHERE id = %s AND paid = false AND status IN ('대기', '호출') RETURNING id""", (tid,), one=True)
+    t = query("""UPDATE tickets SET paid = true,
+                        approval_no = lpad((floor(random() * 100000000))::bigint::text, 8, '0')
+                 WHERE id = %s AND channel = '모바일' AND paid = false AND status IN ('대기', '호출')
+                 RETURNING id, day_no, approval_no""", (tid,), one=True)
     if t is None:
         return jsonify(error="결제할 수 없습니다 (이미 결제했거나 취소된 예약)"), 409
     return jsonify(t)
@@ -401,12 +399,18 @@ def pay_ticket(tid):
 
 BEFORE = {"호출": "대기", "수령완료": "호출"}
 
-# 상태 변경 (내부 번호 id 사용). 수령완료 = 매장 결제 확인 포함
+# 상태 변경. 결제한 모바일 손님의 수령 완료는 승인번호가 DB 기록과 일치해야만 처리
 @app.patch("/api/tickets/<int:tid>")
 def change_status(tid):
-    status = (request.get_json() or {}).get("status")
+    data = request.get_json() or {}
+    status = data.get("status")
+    code = (data.get("code") or "").strip()
     if status not in BEFORE:
         return jsonify(error="상태는 호출 또는 수령완료만 가능합니다"), 400
+    if status == "수령완료":
+        t = query("SELECT approval_no FROM tickets WHERE id = %s", (tid,), one=True)
+        if t and t["approval_no"] and t["approval_no"] != code:
+            return jsonify(error="승인번호가 일치하지 않습니다. 손님의 결제 완료 화면을 다시 확인하세요"), 403
     t = query("""UPDATE tickets SET status = %s, paid = CASE WHEN %s = '수령완료' THEN true ELSE paid END
                  WHERE id = %s AND status = %s RETURNING id, status""",
               (status, status, tid, BEFORE[status]), one=True)

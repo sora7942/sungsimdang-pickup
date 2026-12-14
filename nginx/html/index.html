@@ -1,4 +1,4 @@
-<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진·모바일 수량, 모바일 예약(오픈 20분 후), 모의 결제, 상태 조회 -->
+<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진, 모바일 예약(수량 확보 -> 바로 결제 -> 승인번호), 상태 조회 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -10,7 +10,7 @@
 <body>
   <div class="header">
     <h1>🥐 성심당 대기·픽업</h1>
-    <div class="flow"><span>① 대기 등록·예약</span><span>② 10분 안에 결제</span><span>③ 호출</span><span>④ 수령</span></div>
+    <div class="flow"><span>① 예약 (수량 확보)</span><span>② 바로 결제 → 승인번호</span><span>③ 호출</span><span>④ 승인번호 확인 후 수령</span></div>
   </div>
 
   <main>
@@ -20,13 +20,13 @@
         <h2>오늘의 빵 <button class="sub" onclick="init()">새로고침</button></h2>
         <div id="mobileNotice"></div>
         <div class="notice">⚠️ 현장 줄 상황에 따라 예약한 빵이 <b>품절 처리</b>될 수 있어요.
-          여러 종류를 예약했다면 <b>해당 빵만</b> 품절 처리되고 나머지는 그대로 받을 수 있어요.</div>
+          여러 종류를 예약했다면 <b>해당 빵만</b> 품절 처리되고 그 금액은 환불돼요.</div>
         <div id="breads" class="bread-grid"></div>
         <div class="form-row">
           <input type="text" id="name" placeholder="이름">
           <input type="tel" id="phone4" maxlength="4" inputmode="numeric" placeholder="전화번호 뒷자리 4자리">
         </div>
-        <button class="big" id="reserveBtn" onclick="reserve()">대기 등록 + 예약하기</button>
+        <button class="big" id="reserveBtn" onclick="reserve()">예약하고 결제하기</button>
         <div id="result"></div>
       </section>
 
@@ -45,6 +45,7 @@
 <script>
 const IMAGE_BASE = 'https://sungsimdang-bread-2224048.s3.ap-northeast-2.amazonaws.com/';  // S3 사진 주소
 const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
+let bizDate = '';
 
 async function api(path, options = {}) {
   const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
@@ -53,7 +54,10 @@ async function api(path, options = {}) {
   return data;
 }
 
-// 영업 상태에 따라 화면 전환 + 모바일 예약 가능 시각 안내
+// 승인번호는 결제한 기기에만 보관 (조회 API는 승인번호를 돌려주지 않음)
+function saveApproval(dayNo, no) { try { localStorage.setItem(`approval-${bizDate}-${dayNo}`, no); } catch (e) {} }
+function loadApproval(dayNo) { try { return localStorage.getItem(`approval-${bizDate}-${dayNo}`); } catch (e) { return null; } }
+
 async function init() {
   const d = await api('/days/current');
   const closedView = document.getElementById('closedView');
@@ -64,13 +68,14 @@ async function init() {
       ? `<section class="closed"><div class="big-icon">🌙</div><h2 style="justify-content:center">오늘 영업이 종료되었습니다</h2>
          <p class="hint">${d.biz_date} 영업 종료 · 다음 영업일에 다시 찾아주세요</p></section>`
       : `<section class="closed"><div class="big-icon">🍞</div><h2 style="justify-content:center">영업 준비 중입니다</h2>
-         <p class="hint">빵을 굽고 있어요. 영업이 시작되면 대기 등록을 할 수 있어요</p></section>`;
+         <p class="hint">빵을 굽고 있어요. 영업이 시작되면 예약할 수 있어요</p></section>`;
     return;
   }
+  bizDate = d.biz_date;
   closedView.innerHTML = '';
   openView.style.display = '';
   document.getElementById('mobileNotice').innerHTML = d.mobile_ready ? '' : `
-    <div class="notice">⏰ 오픈 후 20분은 현장 손님 우선이에요. 모바일 대기 등록·예약은 <b>${d.mobile_open}</b>부터 가능합니다.<br>
+    <div class="notice">⏰ 오픈 후 20분은 현장 손님 우선이에요. 모바일 예약은 <b>${d.mobile_open}</b>부터 가능합니다.<br>
       <button class="demo" onclick="skip20()">[시연용] 20분 건너뛰기</button></div>`;
   document.getElementById('reserveBtn').disabled = !d.mobile_ready;
   loadBreads();
@@ -80,7 +85,6 @@ async function skip20() {
   try { await api('/days/skip', { method: 'POST' }); init(); } catch (e) { alert(e.message); }
 }
 
-// 운영자가 등록한 빵을 사진과 함께, 모바일로 예약 가능한 수량 기준으로 표시
 async function loadBreads() {
   const breads = await api('/breads');
   document.getElementById('breads').innerHTML = breads.length === 0
@@ -96,29 +100,50 @@ async function loadBreads() {
       </div>`).join('');
 }
 
+// ① 예약: 누르는 순간 수량 확보 -> 바로 결제 화면
 async function reserve() {
   const items = [...document.querySelectorAll('#breads input[data-id]')]
     .map(i => ({ bread_id: Number(i.dataset.id), qty: Number(i.value) }))
     .filter(i => i.qty > 0);
   const name = document.getElementById('name').value;
   const phone4 = document.getElementById('phone4').value;
-  if (!confirm('현장 줄 상황에 따라 예약한 빵이 품절 처리될 수 있어요.\n여러 종류를 예약했다면 해당 빵만 품절 처리돼요.\n\n예약할까요?')) return;
+  if (!confirm('현장 줄 상황에 따라 예약한 빵이 품절 처리될 수 있어요.\n여러 종류를 예약했다면 해당 빵만 품절 처리되고 환불돼요.\n\n예약하고 결제할까요?')) return;
   try {
     const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '모바일', name, phone4, items }) });
     document.getElementById('result').innerHTML = `
-      <div class="ticket">오늘 내 대기 번호<div class="no">${r.ticket_no}번</div>
-        <span class="hint">10분 안에 결제해 주세요. 결제하지 않으면 노쇼 방지를 위해 자동 취소돼요</span></div>`;
+      <div class="ticket">빵을 확보했어요 · 대기 번호 <div class="no">${r.ticket_no}번</div>
+        <b>${r.deadline}</b>까지 결제해야 확정돼요. 시간이 지나면 자동 취소돼요.
+        <button class="big" onclick="pay(${r.id}, ${r.ticket_no})">결제하기 (모의)</button></div>`;
     document.getElementById('query').value = r.ticket_no;
-    lookup('no');
   } catch (e) { alert(e.message); }
   loadBreads();
 }
 
+// ② 결제: 승인번호를 받아 이 기기에 보관하고 결제 완료 화면 표시
+async function pay(id, dayNo) {
+  try {
+    const r = await api(`/tickets/${id}/pay`, { method: 'POST' });
+    saveApproval(dayNo, r.approval_no);
+    document.getElementById('result').innerHTML = `
+      <div class="ticket">✅ 결제 완료 (모의) · 대기 번호 <div class="no">${dayNo}번</div>
+        승인번호 <b style="font-size:26px; letter-spacing:3px">${r.approval_no}</b><br>
+        <span class="hint">빵을 받을 때 이 화면을 직원에게 보여주세요. 직원이 승인번호를 확인한 뒤 전달해요 (화면 캡처 권장)</span></div>`;
+    document.getElementById('query').value = dayNo;
+    lookup('no');
+  } catch (e) { alert(e.message); }
+}
+
 function payText(t) {
-  if (t.status === '취소') return t.items.includes('품절')
-    ? '<span class="badge cancel">현장 우선으로 모든 품목 품절 · 예약 취소</span>'
+  const someOut = t.items.includes('품절');
+  if (t.status === '취소') return someOut
+    ? `<span class="badge cancel">현장 우선으로 모든 품목 품절</span>${t.paid ? ' · 전액 환불(모의)' : ''}`
     : '<span class="badge cancel">결제 시간 초과로 자동 취소</span>';
-  if (t.paid) return '<span class="badge paid">결제 완료</span>';
+  if (t.paid) {
+    const ap = loadApproval(t.day_no);
+    return '<span class="badge paid">결제 완료</span>' + (someOut ? ' · 품절 품목 부분 환불(모의)' : '') +
+      (ap ? `<br>승인번호 <b>${ap}</b> (수령 시 직원에게 보여주세요)`
+          : '<br><span class="hint">승인번호는 결제한 휴대폰에서만 확인할 수 있어요</span>');
+  }
   if (t.channel === '모바일' && t.status === '대기')
     return `<span class="badge unpaid">미결제</span> ${t.deadline}까지 <button onclick="pay(${t.id}, ${t.day_no})">결제하기 (모의)</button>`;
   return '<span class="badge unpaid">미결제</span> 매장에서 결제';
@@ -136,15 +161,6 @@ async function lookup(mode) {
   } catch (e) {
     document.getElementById('status').innerHTML = `<div class="status-box">${e.message}</div>`;
   }
-}
-
-async function pay(id, dayNo) {
-  try {
-    await api(`/tickets/${id}/pay`, { method: 'POST' });
-    alert('결제가 완료되었습니다 (모의 결제)');
-    document.getElementById('query').value = dayNo;
-    lookup('no');
-  } catch (e) { alert(e.message); }
 }
 
 init();

@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>시스템 구성도</title>
   <style>
-    body { font-family: "Malgun Gothic", sans-serif; max-width: 1080px; margin: 0 auto; padding: 16px; color: #222; background: #fafafa; }
+    body { font-family: "Malgun Gothic", sans-serif; max-width: 1100px; margin: 0 auto; padding: 16px; color: #222; background: #fafafa; }
     h1 { margin: 0; font-size: 24px; }
     .sub { color: #666; margin: 4px 0 16px; }
     .box { border: 2px solid #333; border-radius: 10px; padding: 10px 12px; background: #fff; }
     .title { font-weight: bold; margin-bottom: 6px; }
-    .small { font-size: 13px; color: #444; line-height: 1.5; }
+    .small { font-size: 13px; color: #444; line-height: 1.55; }
     .users { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
     .aws { border: 3px dashed #ff9900; background: #fff8ee; margin-top: 8px; }
     .region { display: grid; grid-template-columns: 3fr 1fr; gap: 12px; }
@@ -22,6 +22,7 @@
     .containers { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; margin-top: 8px; }
     .db { border-color: #2e7d32; background: #eef8ee; margin-top: 10px; }
     .s3 { border-color: #3f8624; background: #f1f8e9; }
+    .pg { border: 2px dashed #7b1fa2; background: #f7efff; margin-top: 12px; }
     .deploy { border-color: #555; background: #f3f3f3; margin-top: 12px; }
     .arrow { text-align: center; font-weight: bold; color: #b35c00; margin: 6px 0; }
     .num { display: inline-block; background: #b35c00; color: #fff; border-radius: 50%; width: 22px; height: 22px; text-align: center; line-height: 22px; font-size: 13px; margin-right: 4px; }
@@ -35,24 +36,22 @@
 </head>
 <body>
   <h1>성심당 빵 대기·픽업 서비스 — 시스템 구성도</h1>
-  <p class="sub">손님(모바일)·직원(현장)·운영자(생산) 3개 화면 · AWS 서울 리전 · EC2 + RDS PostgreSQL + S3</p>
+  <p class="sub">손님(모바일)·직원(현장)·운영자(생산) 3개 화면 · AWS 서울 리전 · EC2 + RDS PostgreSQL + S3 · GitHub 버전 관리</p>
 
-  <!-- 사용자 -->
   <div class="users">
-    <div class="box">📱 <b>손님</b> <span class="small">/</span><br><span class="small">영업 전·종료 안내, 빵 사진·남은 수량, 예약, 모의 결제, 상태 조회</span></div>
-    <div class="box">💻 <b>직원</b> <span class="small">/staff.html</span><br><span class="small">현장 손님 등록, 대기열 관리(대기 → 호출 → 수령 완료)</span></div>
-    <div class="box">👨‍🍳 <b>운영자</b> <span class="small">/admin.html</span><br><span class="small">영업 시작·종료, 이번 회차 빵 등록, 영업 종료 내역</span></div>
+    <div class="box">📱 <b>손님</b> <span class="small">/</span><br><span class="small">영업 전·종료 안내, 빵 사진, 예약(수량 확보) → 바로 결제 → 승인번호, 상태 조회</span></div>
+    <div class="box">💻 <b>직원</b> <span class="small">/staff.html</span><br><span class="small">[접수 시작] 현장 우선 접수, 대기열 관리, 승인번호 확인 후 수령 완료</span></div>
+    <div class="box">👨‍🍳 <b>운영자</b> <span class="small">/admin.html</span><br><span class="small">영업 전 재고 등록(생산·모바일 수량), 영업 시작·종료, 날짜별 영업 종료 내역</span></div>
   </div>
   <div class="arrow"><span class="num">1</span>HTTP 요청 (EC2 퍼블릭 IP :8080) &nbsp;&nbsp;|&nbsp;&nbsp; <span class="num">6</span>빵 사진은 브라우저가 S3 주소로 직접 받음</div>
 
-  <!-- AWS -->
   <div class="box aws">
     <div class="title">☁️ AWS 서울 리전 (ap-northeast-2)</div>
     <div class="region">
       <div class="box vpc">
         <div class="title">VPC (기본 VPC) — 인터넷 게이트웨이 · 라우팅 테이블(0.0.0.0/0 → IGW)</div>
         <div class="box subnet">
-          <div class="title">퍼블릭 서브넷 (가용 영역 1곳)</div>
+          <div class="title">퍼블릭 서브넷</div>
           <div class="box sg">
             <div class="title"><span class="num">2</span>보안 그룹 sungsimdang-sg <span class="small">인바운드: TCP 8080(모두) · SSH 22</span></div>
             <div class="box ec2">
@@ -60,7 +59,7 @@
               <div class="containers">
                 <div class="box"><span class="num">3</span><b>nginx</b> :80<br><span class="small">호스트 8080 → 80<br>화면 파일(HTML·CSS·JS) 응답</span></div>
                 <div class="arrow"><span class="num">4</span>/api/ →<br><span class="small">api:5000</span></div>
-                <div class="box"><b>Flask API</b> :5000<br><span class="small">영업일·빵·대기·예약·모의 결제·노쇼 자동 취소<br>외부 비공개</span></div>
+                <div class="box"><b>Flask API</b> :5000<br><span class="small">영업일 · 재고(모바일 수량) · 대기 번호(날짜별) · 현장 우선 처리 · 모의 결제·승인번호 · 노쇼 자동 취소<br>외부 비공개</span></div>
               </div>
             </div>
           </div>
@@ -68,22 +67,27 @@
         <div class="arrow"><span class="num">5</span>PostgreSQL :5432 (EC2 보안 그룹에서 오는 연결만 허용)</div>
         <div class="box db">
           <div class="title">🗄️ Amazon RDS for PostgreSQL <span class="small">sungsimdang-db · db.t4g.micro · 퍼블릭 액세스 없음</span></div>
-          <span class="small">breads(빵·남은 수량·사진 이름·판매 여부) · business_days(영업일) · tickets(대기 번호·이름·뒷자리·상태·결제·결제 마감) · reservations(예약 빵·개수)</span>
+          <span class="small">breads(남은 수량·모바일 한도/사용·사진 이름·판매 여부) · business_days(영업일·모바일 시작 시각) ·
+          tickets(날짜별 대기 번호·이름·뒷자리·경로·상태·결제·결제 마감·<b>승인번호</b>) · reservations(예약 빵·개수·현장 우선 품절 여부)</span>
         </div>
       </div>
       <div class="box s3">
         <div class="title">🪣 Amazon S3</div>
-        <span class="small">버킷 sungsimdang-bread-2224048<br>빵 사진 4장 (soboro.jpg 등)<br>버킷 정책: 읽기(s3:GetObject)만 공개<br>DB에는 파일 이름만 저장 → 손님 화면이 S3 주소로 표시</span>
+        <span class="small">버킷 sungsimdang-bread-2224048<br>빵 사진 (soboro.jpg 등)<br>버킷 정책: 읽기(s3:GetObject)만 공개<br>DB에는 파일 이름만 저장</span>
       </div>
     </div>
   </div>
 
-  <!-- 배포 -->
+  <div class="box pg">
+    <div class="title">💳 결제 (이번 구현은 모의 결제)</div>
+    <span class="small">실제 서비스에서는 결제 대행사(PG)와 연동해 PG 승인번호를 받음 → 이번에는 서버가 승인번호(8자리)를 만들어 DB에 저장하고 결제한 손님 화면에만 표시</span>
+  </div>
+
   <div class="box deploy">
     <div class="title">🔁 배포 경로 (버전 관리) — 사용자 요청 경로와 별개</div>
     <div class="pipe">
       <span class="step">개발 PC (VS Code)</span> → <span class="step">git commit / push</span> →
-      <span class="step">GitHub sora7942/sungsimdang-pickup<br><span class="small">태그 v1.0-minimum · v2.0</span></span> →
+      <span class="step">GitHub sora7942/sungsimdang-pickup<br><span class="small">태그 v1.0-minimum · v2.0 · v3.0</span></span> →
       <span class="step">EC2: git pull</span> → <span class="step">docker compose up -d --build</span>
     </div>
     <span class="small">DB 접속 정보는 EC2의 .env에만 두고 GitHub에는 올리지 않음 · 이미지 빌드는 EC2에서 해서 느린 인터넷에서도 코드만 전송</span>
@@ -92,12 +96,24 @@
   <h2>요청 흐름 (그림 번호 순서)</h2>
   <table>
     <tr><th style="width:6%">번호</th><th>흐름</th></tr>
-    <tr><td><span class="num">1</span></td><td>손님·직원·운영자 브라우저 → 인터넷 → 인터넷 게이트웨이 → 퍼블릭 서브넷의 EC2 (퍼블릭 IP :8080)</td></tr>
+    <tr><td><span class="num">1</span></td><td>브라우저 → 인터넷 → 인터넷 게이트웨이 → 퍼블릭 서브넷의 EC2 (퍼블릭 IP :8080)</td></tr>
     <tr><td><span class="num">2</span></td><td>보안 그룹이 TCP 8080을 허용해서 EC2로 들어옴</td></tr>
     <tr><td><span class="num">3</span></td><td>Docker 포트 연결 8080 → nginx 80, nginx가 화면 파일을 응답</td></tr>
-    <tr><td><span class="num">4</span></td><td>화면의 JS가 /api/... 요청 → nginx가 Compose 네트워크로 Flask(api:5000)에 전달</td></tr>
-    <tr><td><span class="num">5</span></td><td>Flask가 RDS PostgreSQL(5432)에 읽기·쓰기 → JSON 응답 → nginx → 브라우저</td></tr>
-    <tr><td><span class="num">6</span></td><td>손님 화면의 빵 사진은 EC2를 거치지 않고 S3 주소에서 바로 받음</td></tr>
+    <tr><td><span class="num">4</span></td><td>화면 JS의 /api/... 요청 → nginx가 Compose 네트워크로 Flask(api:5000)에 전달</td></tr>
+    <tr><td><span class="num">5</span></td><td>Flask가 RDS(5432)에 읽기·쓰기 (재고 차감은 빵 행을 잠가 한 건씩 처리) → JSON 응답</td></tr>
+    <tr><td><span class="num">6</span></td><td>손님 화면의 빵 사진은 EC2를 거치지 않고 S3에서 바로 받음</td></tr>
+  </table>
+
+  <h2>운영 규칙 (서비스 흐름)</h2>
+  <table>
+    <tr><th style="width:24%">규칙</th><th>동작</th></tr>
+    <tr><td>오픈 전 재고 등록</td><td>재고가 없으면 영업 시작 불가 → 오픈런 손님을 바로 처리</td></tr>
+    <tr><td>오픈 후 20분 현장 우선</td><td>모바일 예약은 오픈 20분 뒤부터 (시연용 건너뛰기 버튼)</td></tr>
+    <tr><td>모바일 수량</td><td>운영자가 빵마다 생산 수량 중 모바일 수량을 정함, 나머지는 현장 몫</td></tr>
+    <tr><td>현장 접수 우선</td><td>직원이 [접수 시작]을 누른 시각 이후의 모바일 예약은, 재고가 부족하면 해당 품목만 품절 처리(부분 환불)</td></tr>
+    <tr><td>노쇼 방지</td><td>예약 버튼을 누르는 순간 수량 확보 → 10분 안에 결제하지 않으면 자동 취소·수량 복구</td></tr>
+    <tr><td>본인 확인</td><td>결제 승인번호는 결제한 손님 화면에만 표시 → 수령 시 직원이 입력하고 서버가 DB 기록과 비교</td></tr>
+    <tr><td>날짜별 운영</td><td>대기 번호는 영업일마다 1번부터, 영업 종료 시 재고 정리, 날짜별 영업 종료 내역 보관</td></tr>
   </table>
 
   <h2>구성 요소와 선택 이유</h2>
@@ -105,15 +121,16 @@
     <tr><th style="width:20%">구성 요소</th><th style="width:40%">역할</th><th>선택 이유</th></tr>
     <tr><td>서울 리전</td><td>모든 자원이 있는 지역</td><td>사용자가 한국(대전) 손님 → 지연 시간이 짧음</td></tr>
     <tr><td>VPC · IGW · 라우팅 · 퍼블릭 서브넷</td><td>EC2가 인터넷과 통신하는 경로</td><td>외부 접속에는 경로 + 퍼블릭 IP + 허용 규칙이 모두 필요</td></tr>
-    <tr><td>보안 그룹</td><td>EC2: 8080·22만 허용 / RDS: EC2에서 오는 5432만 허용</td><td>필요한 포트만 열고 DB는 외부에서 접근 불가</td></tr>
-    <tr><td>EC2 + Docker Compose</td><td>nginx(화면·전달)와 Flask(API)를 컨테이너로 실행</td><td>수업 실습 구조, 화면과 기능을 나눠 설명·관리가 쉬움</td></tr>
-    <tr><td>RDS PostgreSQL</td><td>빵·영업일·대기·예약 데이터 저장</td><td>앱 서버와 분리된 관리형 DB 서버 → 재시작해도 유지, 서버를 늘려도 같은 데이터 공유, 동시 예약도 DB가 한 건씩 처리</td></tr>
-    <tr><td>S3</td><td>빵 사진 저장·제공</td><td>파일은 객체 저장소에, 데이터는 DB에 → 역할 분리, 서버 부담 없음</td></tr>
-    <tr><td>GitHub</td><td>버전 관리, EC2로 코드 전달</td><td>기능별 커밋과 태그로 버전을 기록하고 되돌릴 수 있음</td></tr>
+    <tr><td>보안 그룹</td><td>EC2: 8080·22만 / RDS: EC2에서 오는 5432만</td><td>필요한 포트만 열고 DB는 외부에서 접근 불가</td></tr>
+    <tr><td>EC2 + Docker Compose</td><td>nginx(화면·전달) + Flask(API)</td><td>수업 실습 구조, 화면과 기능을 분리해 관리</td></tr>
+    <tr><td>RDS PostgreSQL</td><td>모든 운영 데이터 저장</td><td>앱 서버와 분리된 관리형 DB 서버 → 재시작해도 유지, 서버를 늘려도 공유, 동시 요청도 DB가 한 건씩 처리</td></tr>
+    <tr><td>S3</td><td>빵 사진 저장·제공</td><td>파일은 객체 저장소, 데이터는 DB로 역할 분리</td></tr>
+    <tr><td>GitHub</td><td>버전 관리, 배포 원본</td><td>기능별 커밋과 태그로 기록하고 되돌릴 수 있음</td></tr>
   </table>
 
-  <h2>앞으로의 운영 (시나리오 이후)</h2>
-  <p class="small">피크(주말·점심·관광객): ALB + Auto Scaling Group으로 EC2 수 자동 조절 (DB가 분리돼 있어 서버를 늘려도 수량이 일치) ·
-  지점 확장: 지점 구분 값을 추가해 지점별 빵·생산량 운영 · 장애 대비: 다중 AZ, RDS 자동 백업 · 관측: CloudWatch 지표·로그·경보</p>
+  <h2>앞으로의 운영</h2>
+  <p class="small">피크(주말·점심·관광객): ALB + Auto Scaling Group으로 EC2 수 자동 조절 (재고 판단은 DB에서 하므로 서버가 늘어도 일치) ·
+  지점 확장: 지점 구분 값을 추가해 지점별 빵·생산량·모바일 수량 운영 · 장애 대비: 다중 AZ, RDS 자동 백업 ·
+  관측: CloudWatch 지표·로그·경보 · 실제 결제: PG사 연동 · 보안: 직원·운영자 로그인, HTTPS(ALB + 인증서)</p>
 </body>
 </html>
