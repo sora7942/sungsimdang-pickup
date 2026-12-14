@@ -1,0 +1,58 @@
+<!-- 역할: 시스템 구성도 (검사 때 화면으로 제시) -->
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>시스템 구성도</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .box { border: 2px solid #333; border-radius: 8px; padding: 10px; margin: 8px 0; background: #fff; }
+    .aws { border-color: #ff9900; background: #fff8ee; }
+    .vpc { border-color: #2a7de1; background: #eef5ff; }
+    .sg  { border: 2px dashed #c00; }
+    .db  { border-color: #2e7d32; background: #eef8ee; }
+    .arrow { text-align: center; font-size: 18px; margin: 4px 0; }
+    .small { font-size: 13px; color: #444; }
+    .two { display: flex; gap: 8px; }
+    .two > div { flex: 1; }
+  </style>
+</head>
+<body style="max-width:960px">
+  <h1>성심당 빵 대기·픽업 서비스 - 시스템 구성도</h1>
+
+  <div class="two">
+    <div class="box">손님 휴대폰 브라우저<br><span class="small">http://퍼블릭IP:8080 (손님 화면)</span></div>
+    <div class="box">직원·운영자 브라우저<br><span class="small">/staff.html (직원·운영자 화면)</span></div>
+  </div>
+  <div class="arrow">↓ 인터넷 (HTTP 8080)</div>
+
+  <div class="box aws"><b>AWS 서울 리전 (ap-northeast-2)</b>
+    <div class="box vpc"><b>VPC (기본 VPC)</b> · 인터넷 게이트웨이 → 라우팅 테이블 → 퍼블릭 서브넷
+      <div class="box sg"><b>보안 그룹 sungsimdang-sg</b> <span class="small">인바운드: TCP 8080(모두), SSH 22</span>
+        <div class="box"><b>EC2 sungsimdang-server</b> (Ubuntu 24.04, t3.micro) · Docker Compose
+          <div class="two">
+            <div class="box">nginx 컨테이너 :80<br><span class="small">호스트 8080 → 80<br>화면 파일(HTML·JS) 응답<br>/api/ 요청 → api:5000 전달</span></div>
+            <div class="box">api 컨테이너 (Flask) :5000<br><span class="small">수량·예약·대기열·내역 처리<br>외부에 공개하지 않음</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="arrow">↓ PostgreSQL 5432 (EC2 보안 그룹에서 오는 연결만 허용)</div>
+      <div class="box db"><b>Amazon RDS for PostgreSQL</b> · sungsimdang-db (db.t4g.micro)<br>
+        <span class="small">퍼블릭 액세스 없음 · 테이블: breads(빵·남은 수량), tickets(대기 번호·경로·상태), reservations(예약 빵·개수)<br>
+        컨테이너나 EC2를 다시 시작해도 데이터 유지</span></div>
+    </div>
+  </div>
+
+  <div class="box"><b>배포 경로 (버전 관리)</b><br>
+    <span class="small">개발 PC(VS Code) → git push → GitHub(sora7942/sungsimdang-pickup) → EC2에서 git pull → docker compose up -d --build</span></div>
+
+  <h2>요청 흐름</h2>
+  <ul class="small">
+    <li>화면: 브라우저 → EC2:8080 → nginx:80 → HTML·JS 응답</li>
+    <li>기능: 브라우저 JS → /api/... → nginx → Flask:5000 → RDS → JSON 응답</li>
+    <li>예약: 남은 수량 ≥ 주문 개수일 때만 차감 (0이면 품절, 예약 불가)</li>
+    <li>상태: 대기 → 호출 → 수령 완료(결제 확인) · 결제는 흐름에만 존재(구현하지 않음)</li>
+  </ul>
+</body>
+</html>
