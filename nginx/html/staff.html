@@ -106,7 +106,7 @@ async function loadQueue() {
     ? '<tr><td colspan="8" class="hint">대기 중인 손님이 없습니다</td></tr>'
     : tickets.map(t => `
       <tr>
-        <td><b>${t.id}</b></td>
+        <td><b>${t.day_no}</b></td>
         <td>${t.name || '-'} (${t.phone4 || '-'})</td>
         <td><span class="badge ${CHANNEL[t.channel]}">${t.channel}</span></td>
         <td>${t.time}</td>

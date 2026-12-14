@@ -25,7 +25,7 @@
     </section>
 
     <section>
-      <h2>이번 회차 빵 등록</h2>
+      <h2><p class="hint">영업 시작 전에 미리 재고를 등록하세요 (오픈런 대비). 등록한 빵만 손님·직원 화면에 나타나요.</p></h2>
       <p class="hint">등록한 빵만 손님·직원 화면에 나타나요. 손님 화면에는 빵 사진(S3)이 함께 표시돼요.</p>
       <table>
         <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>이번 회차 생산 수량</th></tr></thead>
@@ -111,7 +111,7 @@ async function loadReport(dayId, date) {
     </table>
     <h3>${date} 대기 번호별 최종 상태</h3>
     <table><tr><th>번호</th><th>이름(뒷자리)</th><th>경로</th><th>예약</th><th>결제</th><th>최종 상태</th></tr>
-      ${r.tickets.map(t => `<tr><td><b>${t.id}</b></td><td>${t.name || '-'} (${t.phone4 || '-'})</td>
+      ${r.tickets.map(t => `<tr><td><b>${t.day_no ?? '-'}</b></td><td>${t.name || '-'} (${t.phone4 || '-'})</td>
         <td><span class="badge ${CHANNEL[t.channel]}">${t.channel}</span></td><td>${t.items}</td>
         <td>${t.paid ? '결제 완료' : '미결제'}</td>
         <td><span class="badge ${BADGE[t.status]}">${t.status}</span></td></tr>`).join('')}

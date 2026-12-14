@@ -1,4 +1,4 @@
-<!-- 역할: 손님 모바일 화면 - 영업 전/종료 안내, 빵 사진·남은 수량, 이름·뒷자리로 대기 등록+예약, 모의 결제, 상태 조회 -->
+<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진·남은 수량, 모바일 예약(오픈 20분 후), 모의 결제, 상태 조회 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -10,39 +10,38 @@
 <body>
   <div class="header">
     <h1>🥐 성심당 대기·픽업</h1>
-    <div class="flow">
-      <span>① 대기 등록·예약</span><span>② 10분 안에 결제</span><span>③ 호출</span><span>④ 수령</span>
-    </div>
+    <div class="flow"><span>① 대기 등록·예약</span><span>② 10분 안에 결제</span><span>③ 호출</span><span>④ 수령</span></div>
   </div>
 
   <main>
     <div id="closedView"></div>
-
     <div id="openView" style="display:none">
       <section>
-        <h2>오늘의 빵 <button class="sub" onclick="loadBreads()">새로고침</button></h2>
-        <div id="breads"></div>
+        <h2>오늘의 빵 <button class="sub" onclick="init()">새로고침</button></h2>
+        <div id="mobileNotice"></div>
+        <div id="breads" class="bread-grid"></div>
         <div class="form-row">
           <input type="text" id="name" placeholder="이름">
           <input type="tel" id="phone4" maxlength="4" inputmode="numeric" placeholder="전화번호 뒷자리 4자리">
         </div>
-        <button class="big" onclick="reserve()">대기 등록 + 예약하기</button>
+        <button class="big" id="reserveBtn" onclick="reserve()">대기 등록 + 예약하기</button>
         <div id="result"></div>
       </section>
 
       <section>
         <h2>내 상태 조회</h2>
-        <input type="text" id="query" placeholder="대기 번호 또는 전화번호 뒷자리">
-        <button onclick="lookup('no')">번호로 조회</button>
-        <button class="sub" onclick="lookup('phone')">뒷자리로 조회</button>
+        <div class="form-row">
+          <input type="text" id="query" placeholder="오늘 대기 번호 또는 전화번호 뒷자리">
+          <button onclick="lookup('no')">번호로 조회</button>
+          <button class="sub" onclick="lookup('phone')">뒷자리로 조회</button>
+        </div>
         <div id="status"></div>
       </section>
     </div>
   </main>
 
 <script>
-// S3 버킷 주소 (사진 파일은 S3에 저장). S3를 못 쓰면 'img/'로 변경
-const IMAGE_BASE = 'https://sungsimdang-bread-2224048.s3.ap-northeast-2.amazonaws.com/';
+const IMAGE_BASE = 'https://sungsimdang-bread-2224048.s3.ap-northeast-2.amazonaws.com/';  // S3 사진 주소
 const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
 
 async function api(path, options = {}) {
@@ -52,36 +51,47 @@ async function api(path, options = {}) {
   return data;
 }
 
-// 영업 상태에 따라 화면 전환 (영업 전 / 영업 종료 / 영업 중)
+// 영업 상태에 따라 화면 전환 + 모바일 예약 가능 시각 안내
 async function init() {
   const d = await api('/days/current');
+  const closedView = document.getElementById('closedView');
+  const openView = document.getElementById('openView');
   if (d.state !== '영업중') {
-    document.getElementById('closedView').innerHTML = d.state === '종료'
+    openView.style.display = 'none';
+    closedView.innerHTML = d.state === '종료'
       ? `<section class="closed"><div class="big-icon">🌙</div><h2 style="justify-content:center">오늘 영업이 종료되었습니다</h2>
          <p class="hint">${d.biz_date} 영업 종료 · 다음 영업일에 다시 찾아주세요</p></section>`
       : `<section class="closed"><div class="big-icon">🍞</div><h2 style="justify-content:center">영업 준비 중입니다</h2>
          <p class="hint">빵을 굽고 있어요. 영업이 시작되면 대기 등록을 할 수 있어요</p></section>`;
     return;
   }
-  document.getElementById('openView').style.display = '';
+  closedView.innerHTML = '';
+  openView.style.display = '';
+  document.getElementById('mobileNotice').innerHTML = d.mobile_ready ? '' : `
+    <div class="notice">⏰ 오픈 후 20분은 현장 손님 우선이에요. 모바일 대기 등록·예약은 <b>${d.mobile_open}</b>부터 가능합니다.<br>
+      <button class="demo" onclick="skip20()">[시연용] 20분 건너뛰기</button></div>`;
+  document.getElementById('reserveBtn').disabled = !d.mobile_ready;
   loadBreads();
 }
 
-// 기능 1: 운영자가 등록한 빵만 사진과 함께 표시, 0이면 품절
+async function skip20() {
+  try { await api('/days/skip', { method: 'POST' }); init(); } catch (e) { alert(e.message); }
+}
+
 async function loadBreads() {
   const breads = await api('/breads');
   document.getElementById('breads').innerHTML = breads.length === 0
-    ? '<p class="hint">아직 나온 빵이 없어요. 잠시 후 새로고침해 주세요</p>'
+    ? '<p class="hint">아직 나온 빵이 없어요</p>'
     : breads.map(b => `
-      <div class="bread-card">
+      <div class="bread-item ${b.remaining > 0 ? '' : 'out'}">
         <img src="${IMAGE_BASE + b.image}" alt="${b.name}" onerror="this.style.visibility='hidden'">
-        <div class="info"><span class="bread-name">${b.name}</span><br>
-          ${b.remaining > 0 ? `<span class="left">남은 ${b.remaining}개</span>` : '<span class="soldout">품절</span>'}</div>
-        ${b.remaining > 0 ? `<input type="number" min="0" max="${b.remaining}" value="0" data-id="${b.id}">` : ''}
+        <span class="bread-name">${b.name}</span>
+        ${b.remaining > 0
+          ? `<span class="left">남은 ${b.remaining}개</span><br><input type="number" min="0" max="${b.remaining}" value="0" data-id="${b.id}">`
+          : '<span class="soldout">품절</span>'}
       </div>`).join('');
 }
 
-// 기능 2: 모바일 경로로 대기 등록 + 예약
 async function reserve() {
   const items = [...document.querySelectorAll('#breads input[data-id]')]
     .map(i => ({ bread_id: Number(i.dataset.id), qty: Number(i.value) }))
@@ -91,33 +101,29 @@ async function reserve() {
   try {
     const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '모바일', name, phone4, items }) });
     document.getElementById('result').innerHTML = `
-      <div class="ticket">내 대기 번호<div class="no">${r.ticket_no}번</div>
+      <div class="ticket">오늘 내 대기 번호<div class="no">${r.ticket_no}번</div>
         <span class="hint">10분 안에 결제해 주세요. 결제하지 않으면 노쇼 방지를 위해 자동 취소돼요</span></div>`;
     document.getElementById('query').value = r.ticket_no;
     lookup('no');
-  } catch (e) {
-    alert(e.message);
-  }
+  } catch (e) { alert(e.message); }
   loadBreads();
 }
 
-// 결제 상태 문구 (결제는 모의 기능)
 function payText(t) {
   if (t.status === '취소') return '<span class="badge cancel">결제 시간 초과로 자동 취소</span>';
   if (t.paid) return '<span class="badge paid">결제 완료</span>';
   if (t.channel === '모바일' && t.status === '대기')
-    return `<span class="badge unpaid">미결제</span> ${t.deadline}까지 <button onclick="pay(${t.id})">결제하기 (모의)</button>`;
+    return `<span class="badge unpaid">미결제</span> ${t.deadline}까지 <button onclick="pay(${t.id}, ${t.day_no})">결제하기 (모의)</button>`;
   return '<span class="badge unpaid">미결제</span> 매장에서 결제';
 }
 
-// 기능 4: 대기 번호 또는 전화번호 뒷자리로 조회
 async function lookup(mode) {
   const v = document.getElementById('query').value.trim();
   if (!v) return;
   try {
     const t = await api(mode === 'no' ? '/tickets/' + v : '/tickets/lookup?phone4=' + encodeURIComponent(v));
     document.getElementById('status').innerHTML = `
-      <div class="status-box"><b>${t.id}번</b> ${t.name || ''} (${t.phone4 || ''}) · <span class="badge ${BADGE[t.status]}">${t.status}</span><br>
+      <div class="status-box"><b>${t.day_no}번</b> ${t.name || ''} (${t.phone4 || ''}) · <span class="badge ${BADGE[t.status]}">${t.status}</span><br>
         ${t.status === '대기' || t.status === '호출' ? `내 앞 대기: <b>${t.ahead}명</b><br>` : ''}
         예약: ${t.items}<br>결제: ${payText(t)}</div>`;
   } catch (e) {
@@ -125,11 +131,11 @@ async function lookup(mode) {
   }
 }
 
-async function pay(no) {
+async function pay(id, dayNo) {
   try {
-    await api(`/tickets/${no}/pay`, { method: 'POST' });
+    await api(`/tickets/${id}/pay`, { method: 'POST' });
     alert('결제가 완료되었습니다 (모의 결제)');
-    document.getElementById('query').value = no;
+    document.getElementById('query').value = dayNo;
     lookup('no');
   } catch (e) { alert(e.message); }
 }
