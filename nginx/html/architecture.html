@@ -41,7 +41,7 @@
   <div class="users">
     <div class="box">📱 <b>손님</b> <span class="small">/</span><br><span class="small">영업 전·종료 안내, 빵 사진, 예약(수량 확보) → 바로 결제 → 승인번호, 상태 조회</span></div>
     <div class="box">💻 <b>직원</b> <span class="small">/staff.html</span><br><span class="small">[접수 시작] 현장 우선 접수, 대기열 관리, 승인번호 확인 후 수령 완료</span></div>
-    <div class="box">👨‍🍳 <b>운영자</b> <span class="small">/admin.html</span><br><span class="small">영업 전 재고 등록(생산·모바일 수량), 영업 시작·종료, 날짜별 영업 종료 내역</span></div>
+    <div class="box">👨‍🍳 <b>운영자</b> <span class="small">/admin.html</span><br><span class="small">영업 전 재고 등록(생산·모바일 수량·1인당 최대), 영업 시작·종료, 날짜별 영업 종료 내역</span></div>
   </div>
   <div class="arrow"><span class="num">1</span>HTTP 요청 (EC2 퍼블릭 IP :8080) &nbsp;&nbsp;|&nbsp;&nbsp; <span class="num">6</span>빵 사진은 브라우저가 S3 주소로 직접 받음</div>
 
@@ -59,7 +59,7 @@
               <div class="containers">
                 <div class="box"><span class="num">3</span><b>nginx</b> :80<br><span class="small">호스트 8080 → 80<br>화면 파일(HTML·CSS·JS) 응답</span></div>
                 <div class="arrow"><span class="num">4</span>/api/ →<br><span class="small">api:5000</span></div>
-                <div class="box"><b>Flask API</b> :5000<br><span class="small">영업일 · 재고(모바일 수량) · 대기 번호(날짜별) · 현장 우선 처리 · 모의 결제·승인번호 · 노쇼 자동 취소<br>외부 비공개</span></div>
+                <div class="box"><b>Flask API</b> :5000<br><span class="small">영업일 · 재고(모바일 수량·1인당 한도) · 날짜별 대기 번호 · 현장 우선 처리 · 모의 결제·승인번호 · 노쇼 자동 취소<br>외부 비공개</span></div>
               </div>
             </div>
           </div>
@@ -67,7 +67,7 @@
         <div class="arrow"><span class="num">5</span>PostgreSQL :5432 (EC2 보안 그룹에서 오는 연결만 허용)</div>
         <div class="box db">
           <div class="title">🗄️ Amazon RDS for PostgreSQL <span class="small">sungsimdang-db · db.t4g.micro · 퍼블릭 액세스 없음</span></div>
-          <span class="small">breads(남은 수량·모바일 한도/사용·사진 이름·판매 여부) · business_days(영업일·모바일 시작 시각) ·
+          <span class="small">breads(남은 수량·모바일 한도/사용·1인당 최대·사진 이름·판매 여부) · business_days(영업일·모바일 시작 시각) ·
           tickets(날짜별 대기 번호·이름·뒷자리·경로·상태·결제·결제 마감·<b>승인번호</b>) · reservations(예약 빵·개수·현장 우선 품절 여부)</span>
         </div>
       </div>
@@ -109,7 +109,8 @@
     <tr><th style="width:24%">규칙</th><th>동작</th></tr>
     <tr><td>오픈 전 재고 등록</td><td>재고가 없으면 영업 시작 불가 → 오픈런 손님을 바로 처리</td></tr>
     <tr><td>오픈 후 20분 현장 우선</td><td>모바일 예약은 오픈 20분 뒤부터 (시연용 건너뛰기 버튼)</td></tr>
-    <tr><td>모바일 수량</td><td>운영자가 빵마다 생산 수량 중 모바일 수량을 정함, 나머지는 현장 몫</td></tr>
+    <tr><td>모바일 수량</td><td>운영자가 빵마다 생산 수량 중 모바일 수량(상한)을 정함, 나머지는 현장 몫</td></tr>
+    <tr><td>1인당 구매 제한</td><td>운영자가 빵마다 1인당 최대 개수를 정함 → 같은 이름+뒷자리의 그날 예약을 합산해서 확인 (현장·모바일 공통)</td></tr>
     <tr><td>현장 접수 우선</td><td>직원이 [접수 시작]을 누른 시각 이후의 모바일 예약은, 재고가 부족하면 해당 품목만 품절 처리(부분 환불)</td></tr>
     <tr><td>노쇼 방지</td><td>예약 버튼을 누르는 순간 수량 확보 → 10분 안에 결제하지 않으면 자동 취소·수량 복구</td></tr>
     <tr><td>본인 확인</td><td>결제 승인번호는 결제한 손님 화면에만 표시 → 수령 시 직원이 입력하고 서버가 DB 기록과 비교</td></tr>
@@ -130,7 +131,7 @@
 
   <h2>앞으로의 운영</h2>
   <p class="small">피크(주말·점심·관광객): ALB + Auto Scaling Group으로 EC2 수 자동 조절 (재고 판단은 DB에서 하므로 서버가 늘어도 일치) ·
-  지점 확장: 지점 구분 값을 추가해 지점별 빵·생산량·모바일 수량 운영 · 장애 대비: 다중 AZ, RDS 자동 백업 ·
+  지점 확장: 지점 구분 값을 추가해 지점별 빵·생산량·모바일 수량·1인당 한도 운영 · 장애 대비: 다중 AZ, RDS 자동 백업 ·
   관측: CloudWatch 지표·로그·경보 · 실제 결제: PG사 연동 · 보안: 직원·운영자 로그인, HTTPS(ALB + 인증서)</p>
 </body>
 </html>

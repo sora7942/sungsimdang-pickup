@@ -1,4 +1,4 @@
-<!-- 역할: 직원 화면 - [접수 시작]으로 현장 우선 기준점 설정, 현장 손님 등록, 대기열 관리(승인번호 확인 후 수령) -->
+<!-- 역할: 직원 화면 - [접수 시작]으로 현장 우선 기준점 설정, 현장 손님 등록(1인당 한도 표시), 대기열 관리(승인번호 확인 후 수령) -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -30,7 +30,7 @@
         <input type="tel" id="phone4" maxlength="4" inputmode="numeric" placeholder="전화번호 뒷자리 4자리">
       </div>
       <table style="margin-top:12px">
-        <thead><tr><th>빵</th><th>남은 수량(전체)</th><th>접수 개수</th></tr></thead>
+        <thead><tr><th>빵</th><th>남은 수량(전체)</th><th>1인당 최대</th><th>접수 개수</th></tr></thead>
         <tbody id="breads"></tbody>
       </table>
       <button class="big" id="walkinBtn" onclick="registerWalkin()" disabled>현장 손님 대기 등록</button>
@@ -71,12 +71,13 @@ async function loadDayStatus() {
 async function loadBreads() {
   const breads = await api('/breads');
   document.getElementById('breads').innerHTML = breads.length === 0
-    ? '<tr><td colspan="3" class="hint">운영자가 등록한 빵이 없습니다</td></tr>'
+    ? '<tr><td colspan="4" class="hint">운영자가 등록한 빵이 없습니다</td></tr>'
     : breads.map(b => `
       <tr>
         <td class="bread-name">${b.name}</td>
         <td>${b.remaining > 0 ? b.remaining + '개' : '<span class="soldout">품절</span>'}</td>
-        <td><input type="number" min="0" value="0" class="walkin" data-id="${b.id}"></td>
+        <td>${b.per_person_limit > 0 ? b.per_person_limit + '개' : '제한 없음'}</td>
+        <td><input type="number" min="0" ${b.per_person_limit > 0 ? `max="${b.per_person_limit}"` : ''} value="0" class="walkin" data-id="${b.id}"></td>
       </tr>`).join('');
 }
 
@@ -135,7 +136,6 @@ async function loadQueue() {
       </tr>`).join('');
 }
 
-// 결제한 모바일 손님의 수령 완료는 승인번호 입력 -> 서버가 DB 기록과 비교
 async function changeStatus(id, status, needCode) {
   let code = '';
   if (status === '수령완료' && needCode) {

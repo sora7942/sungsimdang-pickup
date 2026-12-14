@@ -22,6 +22,7 @@ ALTER TABLE breads ADD COLUMN IF NOT EXISTS image TEXT;                         
 ALTER TABLE breads ADD COLUMN IF NOT EXISTS on_sale BOOLEAN NOT NULL DEFAULT false;   -- 운영자가 등록한 빵인지
 ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_limit INT NOT NULL DEFAULT 0;      -- 운영자가 정한 모바일 판매 수량
 ALTER TABLE breads ADD COLUMN IF NOT EXISTS mobile_used INT NOT NULL DEFAULT 0;       -- 모바일로 예약된 수량
+ALTER TABLE breads ADD COLUMN IF NOT EXISTS per_person_limit INT NOT NULL DEFAULT 0;  -- 1인당 최대 개수 (0 = 제한 없음)
 CREATE TABLE IF NOT EXISTS business_days (
   id SERIAL PRIMARY KEY,
   biz_date DATE NOT NULL UNIQUE,
@@ -42,7 +43,7 @@ ALTER TABLE tickets ADD COLUMN IF NOT EXISTS name TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS phone4 TEXT;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pay_deadline TIMESTAMPTZ;
-ALTER TABLE tickets ADD COLUMN IF NOT EXISTS approval_no TEXT;                         -- 결제 승인번호 (수령 시 본인 확인)
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS approval_no TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS tickets_day_no ON tickets (day_id, day_no);
 CREATE TABLE IF NOT EXISTS reservations (
   id SERIAL PRIMARY KEY,
@@ -156,7 +157,6 @@ def list_days():
         FROM business_days ORDER BY biz_date DESC"""))
 
 
-# 영업 시작: 재고가 등록돼 있어야 시작 가능 (오픈런 대비), 모바일은 20분 뒤부터
 @app.post("/api/days")
 def start_day():
     biz_date = (request.get_json() or {}).get("date")
@@ -174,7 +174,7 @@ def start_day():
     return jsonify(day), 201
 
 
-# 영업 종료: 영업일 번호로 지정해서 종료 + 남은 재고 정리를 한 번에 처리
+# 영업 종료: 종료 + 남은 재고 정리를 한 번에 (1인당 한도 설정은 유지)
 @app.post("/api/days/<int:day_id>/close")
 def close_day(day_id):
     conn = connect()
@@ -193,7 +193,6 @@ def close_day(day_id):
         conn.close()
 
 
-# 시연용: 모바일 예약 대기 20분 건너뛰기
 @app.post("/api/days/skip")
 def skip_mobile_wait():
     day = query("UPDATE business_days SET mobile_open_at = now() WHERE status = %s RETURNING id", (OPEN,), one=True)
@@ -218,24 +217,31 @@ def day_report(day_id):
 def list_breads():
     expire_unpaid()
     if request.args.get("all"):
-        return jsonify(query("""SELECT id, name, image, remaining, on_sale, mobile_limit, mobile_used
+        return jsonify(query("""SELECT id, name, image, remaining, on_sale, mobile_limit, mobile_used, per_person_limit
                                 FROM breads ORDER BY id"""))
-    return jsonify(query("""SELECT id, name, image, remaining,
+    return jsonify(query("""SELECT id, name, image, remaining, per_person_limit,
                                    GREATEST(LEAST(remaining, mobile_limit - mobile_used), 0) AS mobile_left
                             FROM breads WHERE on_sale ORDER BY id"""))
 
 
+# 운영자 등록: 생산 수량 + 그중 모바일 수량 + 1인당 최대 개수 (재고 없이 한도만 바꿔도 됨)
 @app.post("/api/breads/<int:bread_id>/stock")
 def add_stock(bread_id):
     data = request.get_json() or {}
     qty = int(data.get("qty") or 0)
     mobile = int(data.get("mobile") or 0)
-    if qty <= 0:
-        return jsonify(error="생산 수량은 1 이상이어야 합니다"), 400
+    limit = data.get("limit")
+    limit = None if limit in (None, "") else int(limit)
+    if qty < 0 or (qty == 0 and limit is None):
+        return jsonify(error="생산 수량 또는 1인당 최대 개수를 입력하세요"), 400
     if mobile < 0 or mobile > qty:
         return jsonify(error="모바일 수량은 0 이상, 생산 수량 이하로 입력하세요"), 400
-    bread = query("""UPDATE breads SET remaining = remaining + %s, mobile_limit = mobile_limit + %s, on_sale = true
-                     WHERE id = %s RETURNING id, name, remaining, mobile_limit""", (qty, mobile, bread_id), one=True)
+    if limit is not None and limit < 0:
+        return jsonify(error="1인당 최대 개수는 0(제한 없음) 이상이어야 합니다"), 400
+    bread = query("""UPDATE breads SET remaining = remaining + %s, mobile_limit = mobile_limit + %s,
+                            on_sale = on_sale OR %s > 0, per_person_limit = COALESCE(%s, per_person_limit)
+                     WHERE id = %s RETURNING id, name, remaining, mobile_limit, per_person_limit""",
+                  (qty, mobile, qty, limit, bread_id), one=True)
     if bread is None:
         return jsonify(error="없는 빵입니다"), 404
     return jsonify(bread)
@@ -249,6 +255,22 @@ def walkin_start():
         return jsonify(error="지금은 영업 중이 아닙니다"), 409
     return jsonify(query("""SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_at,
                                    to_char(now() AT TIME ZONE 'Asia/Seoul', 'HH24:MI:SS') AS label""", one=True))
+
+
+def check_person_limit(cur, day_id, ticket_id, name, phone4, bread_id, qty):
+    """1인당 한도: 같은 이름+뒷자리로 오늘 이미 예약한 수량(취소·품절 제외)까지 합산해서 확인"""
+    cur.execute("SELECT name, per_person_limit FROM breads WHERE id = %s", (bread_id,))
+    row = cur.fetchone()
+    if row is None or row[1] <= 0:
+        return
+    bread_name, limit = row
+    cur.execute("""SELECT COALESCE(SUM(r.qty), 0) FROM reservations r JOIN tickets t ON t.id = r.ticket_id
+                   WHERE t.day_id = %s AND t.id <> %s AND t.name = %s AND t.phone4 = %s
+                     AND t.status <> '취소' AND NOT r.canceled AND r.bread_id = %s""",
+                (day_id, ticket_id, name, phone4, bread_id))
+    already = cur.fetchone()[0]
+    if already + qty > limit:
+        raise ValueError(f"{bread_name}은(는) 1인당 {limit}개까지 구매할 수 있습니다 (오늘 이미 {already}개 예약)")
 
 
 def take_stock(cur, channel, bread_id, qty, started_at):
@@ -290,7 +312,6 @@ def take_stock(cur, channel, bread_id, qty, started_at):
 
 # ---------- 대기·예약 ----------
 
-# 예약 버튼을 누른 순간 수량 확보. 모바일은 바로 결제해야 대기 번호가 확정됨 (10분 안에)
 @app.post("/api/tickets")
 def create_ticket():
     data = request.get_json() or {}
@@ -317,6 +338,7 @@ def create_ticket():
     try:
         with conn:
             with conn.cursor() as cur:
+                # 같은 날 대기 등록을 한 건씩 처리 -> 번호 중복·1인당 한도 동시 우회 방지
                 cur.execute("SELECT id FROM business_days WHERE id = %s FOR UPDATE", (day["id"],))
                 cur.execute("SELECT COALESCE(MAX(day_no), 0) + 1 FROM tickets WHERE day_id = %s", (day["id"],))
                 day_no = cur.fetchone()[0]
@@ -328,6 +350,7 @@ def create_ticket():
                 ticket_id, deadline = cur.fetchone()
                 canceled = 0
                 for bread_id, qty in items:
+                    check_person_limit(cur, day["id"], ticket_id, name, phone4, bread_id, qty)
                     canceled += take_stock(cur, channel, bread_id, qty, started_at)
                     cur.execute("INSERT INTO reservations (ticket_id, bread_id, qty) VALUES (%s, %s, %s)",
                                 (ticket_id, bread_id, qty))
@@ -384,7 +407,7 @@ def lookup_ticket():
     return ticket_info(t)
 
 
-# 모의 결제: 결제가 끝나면 승인번호를 만들어 DB에 저장하고, 결제한 손님에게만 돌려줌
+# 모의 결제: 승인번호를 만들어 DB에 저장하고, 결제한 손님에게만 돌려줌
 @app.post("/api/tickets/<int:tid>/pay")
 def pay_ticket(tid):
     expire_unpaid()

@@ -1,4 +1,4 @@
-<!-- 역할: 운영자 화면 - 영업 전 재고 등록(생산 수량 + 모바일 수량), 영업 시작/종료, 날짜별 영업 종료 내역 -->
+<!-- 역할: 운영자 화면 - 영업 전 재고 등록(생산·모바일 수량, 1인당 최대 개수), 영업 시작/종료, 날짜별 영업 종료 내역 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -26,9 +26,10 @@
 
     <section>
       <h2>이번 회차 빵 등록</h2>
-      <p class="hint">영업 시작 전에 재고를 먼저 등록하세요 (오픈런 대비). 모바일 수량은 생산 수량 중 모바일에 열어 줄 개수예요. 나머지는 현장 몫이에요.</p>
+      <p class="hint">영업 시작 전에 재고를 먼저 등록하세요 (오픈런 대비). 모바일 수량은 생산 수량 중 모바일에 열어 줄 개수이고, 나머지는 현장 몫이에요.
+        1인당 최대는 0이면 제한 없음이에요. 생산 수량을 비우고 [등록]하면 한도만 바뀌어요.</p>
       <table>
-        <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>모바일 (예약/한도)</th><th>생산 수량</th><th>그중 모바일</th><th></th></tr></thead>
+        <thead><tr><th>빵</th><th>판매</th><th>남은 수량</th><th>모바일 (예약/한도)</th><th>1인당 최대</th><th>생산 수량</th><th>그중 모바일</th><th></th></tr></thead>
         <tbody id="breads"></tbody>
       </table>
     </section>
@@ -43,7 +44,7 @@
 <script>
 const BADGE = { '대기': 'wait', '호출': 'call', '수령완료': 'done', '취소': 'cancel' };
 const CHANNEL = { '모바일': 'mobile', '현장': 'walkin' };
-let openDayId = null;   // 지금 영업 중인 영업일 번호
+let openDayId = null;
 
 async function api(path, options = {}) {
   const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
@@ -92,7 +93,8 @@ async function loadBreads() {
       <td>${b.on_sale ? '<span class="badge paid">판매중</span>' : '<span class="badge wait">미등록</span>'}</td>
       <td>${b.on_sale ? (b.remaining > 0 ? b.remaining + '개' : '<span class="soldout">품절</span>') : '-'}</td>
       <td>${b.on_sale ? `${b.mobile_used} / ${b.mobile_limit}개` : '-'}</td>
-      <td><input type="number" min="1" id="stock-${b.id}"></td>
+      <td><input type="number" min="0" value="${b.per_person_limit}" id="limit-${b.id}"></td>
+      <td><input type="number" min="0" id="stock-${b.id}"></td>
       <td><input type="number" min="0" value="0" id="mobile-${b.id}"></td>
       <td><button onclick="addStock(${b.id})">등록</button></td>
     </tr>`).join('');
@@ -101,8 +103,9 @@ async function loadBreads() {
 async function addStock(id) {
   const qty = Number(document.getElementById('stock-' + id).value);
   const mobile = Number(document.getElementById('mobile-' + id).value);
+  const limit = Number(document.getElementById('limit-' + id).value);
   try {
-    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty, mobile }) });
+    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty, mobile, limit }) });
   } catch (e) { alert(e.message); }
   loadBreads();
 }

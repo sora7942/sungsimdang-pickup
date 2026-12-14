@@ -1,4 +1,4 @@
-<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진, 모바일 예약(수량 확보 -> 바로 결제 -> 승인번호), 상태 조회 -->
+<!-- 역할: 손님 화면 - 영업 전/종료 안내, 빵 사진(1인 최대 표시), 모바일 예약(수량 확보 -> 바로 결제 -> 승인번호), 상태 조회 -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -20,7 +20,7 @@
         <h2>오늘의 빵 <button class="sub" onclick="init()">새로고침</button></h2>
         <div id="mobileNotice"></div>
         <div class="notice">⚠️ 현장 줄 상황에 따라 예약한 빵이 <b>품절 처리</b>될 수 있어요.
-          여러 종류를 예약했다면 <b>해당 빵만</b> 품절 처리되고 그 금액은 환불돼요.</div>
+          여러 종류를 예약했다면 <b>해당 빵만</b> 품절 처리되고 그 금액은 환불돼요. 빵마다 <b>1인당 구매 개수</b>가 정해져 있어요.</div>
         <div id="breads" class="bread-grid"></div>
         <div class="form-row">
           <input type="text" id="name" placeholder="이름">
@@ -54,7 +54,6 @@ async function api(path, options = {}) {
   return data;
 }
 
-// 승인번호는 결제한 기기에만 보관 (조회 API는 승인번호를 돌려주지 않음)
 function saveApproval(dayNo, no) { try { localStorage.setItem(`approval-${bizDate}-${dayNo}`, no); } catch (e) {} }
 function loadApproval(dayNo) { try { return localStorage.getItem(`approval-${bizDate}-${dayNo}`); } catch (e) { return null; } }
 
@@ -89,18 +88,21 @@ async function loadBreads() {
   const breads = await api('/breads');
   document.getElementById('breads').innerHTML = breads.length === 0
     ? '<p class="hint">아직 나온 빵이 없어요</p>'
-    : breads.map(b => `
+    : breads.map(b => {
+        const max = b.per_person_limit > 0 ? Math.min(b.mobile_left, b.per_person_limit) : b.mobile_left;
+        return `
       <div class="bread-item ${b.mobile_left > 0 ? '' : 'out'}">
         <img src="${IMAGE_BASE + b.image}" alt="${b.name}" onerror="this.style.visibility='hidden'">
         <span class="bread-name">${b.name}</span>
         ${b.remaining === 0 ? '<span class="soldout">품절</span>'
           : b.mobile_left === 0 ? '<span class="soldout">모바일 마감</span><br><span class="hint">현장 구매 가능</span>'
           : `<span class="left">모바일 ${b.mobile_left}개 남음</span><br>
-             <input type="number" min="0" max="${b.mobile_left}" value="0" data-id="${b.id}">`}
-      </div>`).join('');
+             ${b.per_person_limit > 0 ? `<span class="hint">1인 최대 ${b.per_person_limit}개</span><br>` : ''}
+             <input type="number" min="0" max="${max}" value="0" data-id="${b.id}">`}
+      </div>`;
+      }).join('');
 }
 
-// ① 예약: 누르는 순간 수량 확보 -> 바로 결제 화면
 async function reserve() {
   const items = [...document.querySelectorAll('#breads input[data-id]')]
     .map(i => ({ bread_id: Number(i.dataset.id), qty: Number(i.value) }))
@@ -119,7 +121,6 @@ async function reserve() {
   loadBreads();
 }
 
-// ② 결제: 승인번호를 받아 이 기기에 보관하고 결제 완료 화면 표시
 async function pay(id, dayNo) {
   try {
     const r = await api(`/tickets/${id}/pay`, { method: 'POST' });
