@@ -1,0 +1,114 @@
+<!-- 역할: 직원·운영자 화면 - 생산 수량 등록, 현장 손님 등록, 대기열 관리, 영업 종료 내역 -->
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>성심당 직원·운영자</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body style="max-width:960px">
+  <h1>성심당 직원·운영자 화면 <button onclick="loadAll()">새로고침</button></h1>
+
+  <section>
+    <h2>빵 수량 등록 · 현장 손님 등록</h2>
+    <table>
+      <thead><tr><th>빵</th><th>남은 수량</th><th>이번 회차 생산 등록</th><th>현장 예약 개수</th></tr></thead>
+      <tbody id="breads"></tbody>
+    </table>
+    <button onclick="registerWalkin()" style="margin-top:10px">현장 손님 대기 등록</button>
+  </section>
+
+  <section>
+    <h2>대기열 (현장 + 모바일)</h2>
+    <table>
+      <thead><tr><th>번호</th><th>경로</th><th>등록</th><th>예약</th><th>상태</th><th>변경</th></tr></thead>
+      <tbody id="queue"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>영업 종료 내역 <button onclick="loadReport()">조회</button></h2>
+    <div id="report"></div>
+  </section>
+
+<script>
+async function api(path, options = {}) {
+  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || '요청 실패');
+  return data;
+}
+
+function loadAll() { loadBreads(); loadQueue(); }
+
+// 기능 1: 빵별 남은 수량 + 생산 수량 등록 입력칸
+async function loadBreads() {
+  const breads = await api('/breads');
+  document.getElementById('breads').innerHTML = breads.map(b => `
+    <tr>
+      <td>${b.name}</td>
+      <td>${b.remaining > 0 ? b.remaining + '개' : '<span class="soldout">품절</span>'}</td>
+      <td><input type="number" min="1" id="stock-${b.id}"> <button onclick="addStock(${b.id})">등록</button></td>
+      <td><input type="number" min="0" value="0" class="walkin" data-id="${b.id}"></td>
+    </tr>`).join('');
+}
+
+async function addStock(id) {
+  const qty = Number(document.getElementById('stock-' + id).value);
+  try {
+    await api(`/breads/${id}/stock`, { method: 'POST', body: JSON.stringify({ qty }) });
+    loadBreads();
+  } catch (e) { alert(e.message); }
+}
+
+// 기능 2: 현장 경로로 대기 등록 + 예약
+async function registerWalkin() {
+  const items = [...document.querySelectorAll('.walkin')]
+    .map(i => ({ bread_id: Number(i.dataset.id), qty: Number(i.value) }))
+    .filter(i => i.qty > 0);
+  try {
+    const r = await api('/tickets', { method: 'POST', body: JSON.stringify({ channel: '현장', items }) });
+    alert(`현장 손님 대기 번호: ${r.ticket_no}번`);
+  } catch (e) { alert(e.message); }
+  loadAll();
+}
+
+// 기능 3: 한 목록에서 순서대로 보고 상태 변경
+const NEXT = { '대기': '호출', '호출': '수령완료' };
+async function loadQueue() {
+  const tickets = await api('/tickets');
+  document.getElementById('queue').innerHTML = tickets.map(t => `
+    <tr>
+      <td>${t.id}</td><td>${t.channel}</td><td>${t.time}</td><td>${t.items}</td><td>${t.status}</td>
+      <td>${NEXT[t.status]
+        ? `<button onclick="changeStatus(${t.id}, '${NEXT[t.status]}')">${NEXT[t.status] === '호출' ? '호출' : '수령 완료 (결제 확인)'}</button>`
+        : '-'}</td>
+    </tr>`).join('');
+}
+
+async function changeStatus(no, status) {
+  try {
+    await api('/tickets/' + no, { method: 'PATCH', body: JSON.stringify({ status }) });
+    loadQueue();
+  } catch (e) { alert(e.message); }
+}
+
+// 기능 5: 당일 빵별 예약 수량 + 대기 번호별 최종 상태
+async function loadReport() {
+  const r = await api('/report');
+  document.getElementById('report').innerHTML = `
+    <h3>빵별 예약 수량</h3>
+    <table><tr><th>빵</th><th>예약 수량</th><th>남은 수량</th></tr>
+      ${r.breads.map(b => `<tr><td>${b.name}</td><td>${b.reserved}개</td><td>${b.remaining}개</td></tr>`).join('')}
+    </table>
+    <h3>대기 번호별 최종 상태</h3>
+    <table><tr><th>번호</th><th>경로</th><th>예약</th><th>최종 상태</th></tr>
+      ${r.tickets.map(t => `<tr><td>${t.id}</td><td>${t.channel}</td><td>${t.items}</td><td>${t.status}</td></tr>`).join('')}
+    </table>`;
+}
+
+loadAll();
+</script>
+</body>
+</html>
